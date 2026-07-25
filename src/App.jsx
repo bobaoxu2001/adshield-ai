@@ -217,7 +217,7 @@ function LifecycleStrip({ navigate }) {
 }
 function Kpis({ overview }) {
   const values = [
-    ["Total real records", overview.total_real_records, "FTC + CFPB + authorized Meta"],
+    ["Case-level records", overview.case_level_records, "CFPB narratives + authorized ads"],
     ["Cases analyzed", overview.cases_analyzed, "Deterministic workflow"],
     ["High-priority signals", overview.high_risk_cases, pct(overview.high_risk_rate)],
     ["Analyst queue", overview.review_queue_size, "Human judgment retained"],

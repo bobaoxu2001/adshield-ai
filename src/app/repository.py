@@ -108,7 +108,12 @@ def overview() -> dict[str, object]:
         retrieval = db.execute("SELECT retrieval_path FROM cfpb_complaints LIMIT 1").fetchone()
     cfpb_count, ftc_count, ads_count, scored = map(int, counts)
     return {
-        "total_real_records": cfpb_count + ftc_count + ads_count,
+        # Case-level and aggregate records are counted separately and never summed.
+        # The 83 FTC rows are aggregate breakdowns (each row summarizes many thousands of
+        # consumer reports), so adding them to individual CFPB narratives would produce a
+        # mixed-granularity total that describes neither population.
+        "case_level_records": cfpb_count + ads_count,
+        "aggregate_reference_rows": ftc_count,
         "cases_analyzed": scored,
         "high_risk_cases": int(high),
         "high_risk_rate": round(high / scored, 3) if scored else 0,
@@ -116,7 +121,7 @@ def overview() -> dict[str, object]:
         "estimated_minutes_saved": int(auto_cases) * 3,
         "last_updated": str(latest) if latest else None,
         "sources": [
-            {"key": "ftc", "name": "FTC Consumer Sentinel", "records": ftc_count, "status": "loaded", "detail": "Official 2024 aggregate archive"},
+            {"key": "ftc", "name": "FTC Consumer Sentinel", "records": ftc_count, "status": "loaded", "detail": "Official 2024 aggregate archive · category and state breakdowns, not case records"},
             {"key": "cfpb", "name": "CFPB Complaints", "records": cfpb_count, "status": "loaded", "detail": (retrieval[0] if retrieval else "unknown").replace("_", " ")},
             {"key": "meta", "name": "Meta Ad Library", "records": ads_count, "status": "loaded" if ads_count else "optional", "detail": "Official API token required"},
         ],

@@ -87,3 +87,21 @@ def test_case_detail_fetches_single_case_with_trace() -> None:
     assert detail["decision_trace"]["steps"]
     assert "candidate" in detail["shadow_evaluation"]
     assert repository.case_detail("does-not-exist") is None
+
+
+def test_overview_never_sums_mixed_granularity_records() -> None:
+    """Case-level records and FTC aggregate rows are reported separately, never added.
+
+    Each FTC row summarizes many thousands of consumer reports, so a combined total would
+    describe neither population. The old `total_real_records` field summed both and is gone.
+    """
+    from src.app import repository
+    data = repository.overview()
+    assert "total_real_records" not in data, "the mixed-granularity total must not return"
+    case_level = data["case_level_records"]
+    aggregate_rows = data["aggregate_reference_rows"]
+    assert case_level == data["cases_analyzed"], "every case-level record should be scored"
+    assert aggregate_rows > 0
+    ftc_source = next(s for s in data["sources"] if s["key"] == "ftc")
+    assert ftc_source["records"] == aggregate_rows
+    assert "not case records" in ftc_source["detail"]

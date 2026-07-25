@@ -2,7 +2,8 @@
 
 | Metric | Definition | Decision use | Limitation |
 |---|---|---|---|
-| Total real records | FTC aggregate rows + normalized CFPB complaints + optional Meta ads | Provenance and data coverage | Mixed granularity; not total ads reviewed |
+| Case-level records | Normalized CFPB complaints + optional authorized Meta ads | Provenance and reviewable-case coverage | Individual records only; CFPB narratives are complaints, not ads |
+| Aggregate reference rows | FTC Consumer Sentinel breakdown rows (29 category + 54 state) | Category and geographic priors | Each row summarizes many thousands of reports. Never added to case-level records, and the two breakdowns overlap, so they are never summed with each other either |
 | Cases analyzed | CFPB complaint-derived cases + Meta ads scored | Workflow throughput | CFPB cases are risk priors, not ad violations |
 | High-risk rate | Share of scores ≥ 0.65 | Queue planning | Rule threshold, not ground-truth prevalence |
 | Review queue size | Cases with `needs_human_review=true` | Staffing and backlog | Depends on confidence/routing policy |
