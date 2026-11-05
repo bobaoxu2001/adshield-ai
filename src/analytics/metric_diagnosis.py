@@ -3,7 +3,11 @@ from __future__ import annotations
 import duckdb
 
 from src.analytics.anomaly_detection import daily_anomalies
-from src.analytics.feature_lift import calculate_feature_lift
+from src.analytics.feature_lift import (
+    MIN_SUPPORTED_CASES,
+    MIN_SUPPORTED_HIGH_PRIORITY_CASES,
+    calculate_feature_lift,
+)
 from src.config import settings
 
 
@@ -93,12 +97,24 @@ def metric_diagnosis() -> dict[str, object]:
             "value": f"{share:.0%}",
             "detail": f"{top['risk_category']} dominates this public sample; do not read it as platform prevalence.",
         })
-    if feature_lift:
-        top_feature = feature_lift[0]
+    supported_features = [
+        row for row in feature_lift if row["support_status"] == "meets_support_floor"
+    ]
+    if supported_features:
+        top_feature = supported_features[0]
         strategy_brief.append({
-            "label": "Strongest differentiator",
+            "label": "Top supported signal",
             "value": f"{top_feature['term']} · {top_feature['lift']}×",
-            "detail": "Descriptive rule-feature lift for investigation prioritization, not causal impact.",
+            "detail": (
+                f"{top_feature['cases']} cases / {top_feature['high_risk_cases']} high-priority; "
+                "descriptive prioritization only, not causal impact."
+            ),
+        })
+    else:
+        strategy_brief.append({
+            "label": "Feature differentiation",
+            "value": "Insufficient support",
+            "detail": "No feature meets the exploratory support floor; do not rank a one-off signal as strongest.",
         })
     flagged = [row for row in anomalies if row.get("is_anomaly")]
     strategy_brief.append({
@@ -143,10 +159,16 @@ def metric_diagnosis() -> dict[str, object]:
         "recent_high_priority_rate": round(recent_rate, 4),
         "baseline_high_priority_rate": round(prior_rate, 4),
         "rate_change": delta,
+        "rate_change_percentage_points": round(delta * 100, 2),
+        "recent_case_count": len(recent_rows),
+        "baseline_case_count": len(prior_rows),
         "composition_contribution": composition_total,
         "within_segment_contribution": within_total,
         "primary_driver": primary_driver,
-        "operator_readout": f"High-priority rate {direction} by {abs(delta):.1%}; the larger descriptive contribution came from {primary_driver}.",
+        "operator_readout": (
+            f"High-priority rate {direction} by {abs(delta * 100):.2f} percentage points "
+            f"({prior_rate:.1%} → {recent_rate:.1%}); the larger descriptive contribution came from {primary_driver}."
+        ),
         "recommended_action": "Inspect the leading segment rows before changing thresholds; this decomposition is descriptive, not causal.",
     }
-    return {"category_distribution": category, "language_comparison": language, "market_comparison": markets, "action_coverage": action, "feature_lift": feature_lift, "anomalies": anomalies, "strategy_brief": strategy_brief, "metric_change_summary": metric_change_summary, "root_cause_decomposition": root_causes, "root_cause_by_dimension": root_by_dimension, "root_cause_dimension_availability": {"source": "available", "category": "available", "language": "available", "market": "available for CFPB state only", "advertiser_vertical": "unavailable in the current public snapshot", "evidence_feature": "available as feature-occurrence decomposition"}, "root_cause_note": "Descriptive decomposition splits high-priority-rate movement into sample-composition and within-segment-rate contributions across comparable 90-day windows; not causal attribution."}
+    return {"category_distribution": category, "language_comparison": language, "market_comparison": markets, "action_coverage": action, "feature_lift": feature_lift, "feature_lift_methodology": {"minimum_cases": MIN_SUPPORTED_CASES, "minimum_high_priority_cases": MIN_SUPPORTED_HIGH_PRIORITY_CASES, "total_cases": len(scores), "total_high_priority_cases": sum(float(row.get("risk_score") or 0) >= 0.65 for row in scores), "claim_boundary": "Support floors prevent one-off signals from becoming headline differentiators; all lift remains descriptive, not causal."}, "anomalies": anomalies, "strategy_brief": strategy_brief, "metric_change_summary": metric_change_summary, "root_cause_decomposition": root_causes, "root_cause_by_dimension": root_by_dimension, "root_cause_dimension_availability": {"source": "available", "category": "available", "language": "available", "market": "available for CFPB state only", "advertiser_vertical": "unavailable in the current public snapshot", "evidence_feature": "available as feature-occurrence decomposition"}, "root_cause_note": "Descriptive decomposition splits high-priority-rate movement into sample-composition and within-segment-rate contributions across comparable 90-day windows; not causal attribution."}

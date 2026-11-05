@@ -1,15 +1,37 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
+from collections import deque
 
 import duckdb
 
 from src.config import settings
-from src.risk.llm_evaluator import evaluate_with_openai, llm_available
+from src.risk.llm_evaluator import evaluate_with_openai, llm_available, model_assistance_status
 
 # Fields compared side by side between the deterministic engine and the optional LLM.
 _DETERMINISTIC_FIELDS = ("risk_category", "risk_score", "severity", "recommended_action", "confidence")
+
+_MODEL_CALL_TIMES: deque[float] = deque()
+_MODEL_CALL_GUARD = threading.Lock()
+
+
+class ModelCallBudgetExceeded(RuntimeError):
+    pass
+
+
+def _reserve_model_call_budget(case_count: int) -> None:
+    now = time.monotonic()
+    budget = int(getattr(settings, "llm_case_budget_per_minute", 5))
+    with _MODEL_CALL_GUARD:
+        while _MODEL_CALL_TIMES and now - _MODEL_CALL_TIMES[0] >= 60:
+            _MODEL_CALL_TIMES.popleft()
+        if len(_MODEL_CALL_TIMES) + case_count > budget:
+            raise ModelCallBudgetExceeded(
+                f"Optional model-assistance budget exhausted ({budget} case calls per rolling minute)"
+            )
+        _MODEL_CALL_TIMES.extend([now] * case_count)
 
 _SAMPLE_SQL = """
     WITH case_texts AS (
@@ -41,28 +63,39 @@ def rule_vs_llm_comparison(limit: int = 5, run_llm: bool = False) -> dict[str, o
     """Compare deterministic rule output against an optional LLM second opinion.
 
     Truth boundary: the deterministic engine is authoritative. The LLM is a comparison
-    layer only, and no paid request is sent unless OPENAI_API_KEY is configured. When the
-    key is absent, every LLM cell is an explicit empty state — nothing is fabricated.
+    layer only. A paid request requires explicit server enablement, a configured provider key,
+    a non-public local environment, and an operator-triggered request. Otherwise every LLM cell
+    is an explicit empty state — nothing is fabricated.
     """
+    max_batch_size = min(5, int(getattr(settings, "llm_max_batch_size", 5)))
+    if limit < 1 or limit > max_batch_size:
+        raise ValueError(f"Model-assistance batch size must be between 1 and {max_batch_size}")
     available = llm_available()
+    assistance_status = model_assistance_status()
     base = {
         "llm_available": available,
         "llm_requested": bool(run_llm and available),
         "llm_model": settings.openai_model if available else None,
+        "model_assistance_status": assistance_status,
+        "max_batch_size": max_batch_size,
         "default_engine": "deterministic_rules_v1",
         "note": (
             "LLM comparison is active for this explicit request. The deterministic engine remains authoritative."
             if available and run_llm else
             "An API key is configured, but no paid call has been made. Run the comparison explicitly when needed."
             if available else
-            "No OPENAI_API_KEY is configured, so no LLM call is made. Deterministic rule-based scoring "
-            "remains the default for every case; LLM comparison is an optional, opt-in layer."
+            "Optional model assistance is disabled for this server or unavailable. Deterministic rule-based scoring "
+            "remains the authoritative default; no paid call is made."
         ),
     }
     if not settings.db_path.exists():
         return {**base, "status": "unavailable", "reason": "DuckDB mart not built", "sample_size": 0, "cases": []}
 
     rows = _sample_rows(limit)
+    if available and run_llm:
+        _reserve_model_call_budget(len(rows))
+    batch_started = time.perf_counter()
+    batch_timeout = float(getattr(settings, "llm_batch_timeout_seconds", 45.0))
     cases: list[dict[str, object]] = []
     for row in rows:
         deterministic = {field: row.get(field) for field in _DETERMINISTIC_FIELDS}
@@ -82,6 +115,8 @@ def rule_vs_llm_comparison(limit: int = 5, run_llm: bool = False) -> dict[str, o
                 "language": row.get("language"),
             }
             try:
+                if time.perf_counter() - batch_started >= batch_timeout:
+                    raise TimeoutError("Optional model-assistance batch deadline exceeded")
                 started = time.perf_counter()
                 llm_output = evaluate_with_openai(payload)
                 latency_ms = round((time.perf_counter() - started) * 1000, 3)

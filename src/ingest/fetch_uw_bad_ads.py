@@ -47,8 +47,8 @@ def _perception_by_content_category(rows: list[dict[str, object]]) -> list[dict[
 
     This is derived-aggregate evidence only: no ad text, image, or row-level label is
     retained. The UW ads are image screenshots with no ad copy, so the deterministic text
-    engine cannot score them; this instead checks whether independent human perception
-    concentrates in the same categories the taxonomy prioritizes.
+    engine cannot score them; this instead supports a descriptive comparison through an
+    analyst-authored mapping to two categories in the AdShield taxonomy.
     """
     buckets: dict[str, dict[str, float]] = {}
     for row in rows:
@@ -125,17 +125,18 @@ def _summarize(rows: list[dict[str, object]], source_sha256: str, retrieved_at: 
                 "The UW ads are image screenshots with no ad copy, so the deterministic text engine "
                 "cannot score them. Instead, each content category with at least "
                 f"{CONTENT_MIN_ADS} ads is ranked by mean independent-annotator deception and clickbait "
-                "share, and compared with the risk categories this project prioritizes."
+                "share, then compared through an analyst-authored mapping to two AdShield taxonomy "
+                "categories. This is descriptive alignment, not validation of a taxonomy ranking."
             ),
             "top_perceived_deception_categories": [row["content_category"] for row in perception[:5]],
             "lowest_perceived_deception_categories": [row["content_category"] for row in perception[-3:]],
             "risk_relevant_mapped_categories": sorted({row["mapped_risk_category"] for row in perception if row["mapped_risk_category"]}),
             "readout": (
-                "Independent human perception concentrates in Health/Supplements and in advertorial, "
-                "listicle, and native formats — the same areas the taxonomy prioritizes as health and "
-                "deceptive-claim risk. Low-perceived-deception categories (journalism, apparel, B2B) are "
-                "not prioritized. This corroborates the taxonomy's risk ranking at the category level; it "
-                "is not per-ad enforcement agreement and confers no promotion eligibility."
+                "Under the analyst-authored mapping, categories with higher participant-perceived deception "
+                "or clickbait include Health and Supplements and formats mapped to health or deceptive-claim "
+                "risk. Journalism, apparel, and B2B have lower aggregate perception shares in this dataset. "
+                "This is descriptive category-level alignment; it does not validate a taxonomy ranking, "
+                "is not per-ad enforcement agreement, and confers no promotion eligibility."
             ),
         },
         "truth_boundary": (

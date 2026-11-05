@@ -40,7 +40,21 @@ def test_promotion_fails_closed_and_rollback_is_audited() -> None:
     controller = PromotionController("v1")
     with pytest.raises(PermissionError, match="HOLD"):
         controller.promote(Actor("release-1", "release_manager"), blocked, reason="test")
-    ready = PromotionEvidence("candidate", "v1", 0.95, 1.0, 1.0, 100, 100, 0.9, 1.0, 0.98, True)
+    ready = PromotionEvidence(
+        "candidate",
+        "v1",
+        0.95,
+        1.0,
+        1.0,
+        100,
+        100,
+        0.9,
+        1.0,
+        0.98,
+        True,
+        heldout_category_agreement=0.95,
+        heldout_routing_agreement=0.95,
+    )
     with pytest.raises(PermissionError, match="policy-owner approval"):
         controller.promote(Actor("release-1", "release_manager"), ready, reason="all gates approved")
     controller.approve(Actor("policy-1", "policy_owner"), "candidate", reason="quality and policy review passed")
@@ -49,3 +63,27 @@ def test_promotion_fails_closed_and_rollback_is_audited() -> None:
     rolled_back = controller.rollback(Actor("release-1", "release_manager"), reason="SLA regression")
     assert rolled_back["active_version"] == "v1"
     assert [item["event"] for item in controller.audit_log] == ["strategy.approved", "strategy.promoted", "strategy.rolled_back"]
+
+
+def test_tuned_development_pass_cannot_bypass_weak_heldout_generalization() -> None:
+    evidence = PromotionEvidence(
+        "candidate",
+        "v1",
+        0.95,
+        1.0,
+        1.0,
+        100,
+        100,
+        0.9,
+        1.0,
+        0.98,
+        True,
+        heldout_category_agreement=0.50,
+        heldout_routing_agreement=0.722,
+    )
+    result = promotion_readiness(evidence)
+    assert result["status"] == "hold"
+    assert {item["key"] for item in result["blockers"]} == {
+        "heldout_category_agreement",
+        "heldout_routing_agreement",
+    }

@@ -272,9 +272,31 @@ def decision_trace(case: dict[str, object], strategy: StrategyVersion = CURRENT_
         "deterministic_confidence": float(case.get("confidence") or 0),
         "calibration_status": "not calibrated as a violation probability",
     }
+    text_kind = str(case.get("text_kind") or ("authorized_ad_creative" if source.upper() == "META" else "source_text"))
+    source_text_value = case.get("public_narrative") or case.get("structured_summary") or text[:280]
+    source_text_component = {
+        "public_narrative": "Public consumer narrative",
+        "structured_summary": "Structured complaint summary",
+        "authorized_ad_creative": "Authorized ad creative",
+    }.get(text_kind, "Source text")
+    policy_selection = case.get("policy_selection") or {
+        "status": case.get("policy_selection_status") or (
+            "category_specific_match" if case.get("matched_policy_rule_ids") else "no_category_specific_match"
+        ),
+        "requested_category": category,
+        "matched_rule_ids": case.get("matched_policy_rule_ids") or [],
+        "explanation": case.get("policy_selection_explanation") or "No category-specific policy reference selected.",
+    }
+    review_governance = case.get("review_governance") or {
+        "state": "UNREVIEWED",
+        "submitted_review_count": 0,
+        "governance_approved": False,
+        "metrics_eligible": False,
+        "decision": None,
+    }
     steps = [
         {"step": 1, "component": "Source record", "value": source, "why": "Declared upstream public-data scope.", "effect": "CFPB is constrained to research-prior routing.", "version": "data_contract_v1"},
-        {"step": 2, "component": "Normalized text", "value": text[:280], "why": "Scrubbed public text used by deterministic matching.", "effect": "No private enrichment is inferred.", "version": "normalization_v1"},
+        {"step": 2, "component": source_text_component, "value": source_text_value, "why": case.get("text_provenance") or "Declared source-text provenance.", "effect": "Source narrative, generated summary, and ad creative are never visually or semantically conflated.", "version": "normalization_v2"},
         {"step": 3, "component": "Language", "value": str(case.get("language") or detect_language(text)), "why": "Unicode-script detection.", "effect": "Selects bilingual literal and variant rules.", "version": "language_v1"},
         {"step": 4, "component": "Negative signals", "value": case.get("evidence") or extract_evidence(text), "why": "Exact, word-boundary, pinyin, and short character-split matches.", "effect": "Adds reviewable score components.", "version": "deterministic_rules_v1"},
         {"step": 5, "component": "Positive exceptions", "value": exceptions, "why": "Explicit scoped counter-signals.", "effect": f"Candidate reduction {reduction:.3f}; high-severity overrides remain blocked.", "version": "exceptions_v1"},
@@ -284,11 +306,11 @@ def decision_trace(case: dict[str, object], strategy: StrategyVersion = CURRENT_
         {"step": 9, "component": "Category determination", "value": category, "why": "Most-supported deterministic category.", "effect": "Selects policy context and routing thresholds.", "version": "taxonomy_v1.1"},
         {"step": 10, "component": "Score components", "value": {"baseline": baseline_score, "exception_reduction": round(reduction, 3), "candidate": candidate_score}, "why": "Priority score, not a calibrated violation probability.", "effect": "Feeds routing thresholds only.", "version": strategy.version_id},
         {"step": 11, "component": "Confidence components", "value": confidence_value, "why": "Shows the deterministic certainty field and its calibration boundary.", "effect": "Prevents probability-like interpretation.", "version": "confidence_contract_v1"},
-        {"step": 12, "component": "Policy references", "value": case.get("matched_policy_rule_ids") or [], "why": "Public policy summaries linked to source URLs.", "effect": "Supports analyst interpretation.", "version": "policy_retrieval_v1"},
+        {"step": 12, "component": "Policy references", "value": policy_selection, "why": "Only explicitly category-mapped public policy summaries qualify as matches.", "effect": "Unknown categories prefer no match; general guidance remains separately labelled.", "version": "policy_retrieval_v2"},
         {"step": 13, "component": "Strategy", "value": strategy.version_id, "why": strategy.change_reason, "effect": "Candidate results remain non-authoritative in shadow mode." if not strategy.authoritative else "Authoritative deterministic routing.", "version": strategy.version_id},
         {"step": 14, "component": "Recommendation", "value": action, "why": "Threshold and source-scope evaluation.", "effect": "Requires human review." if human_review else "Eligible for deterministic routing.", "version": strategy.version_id},
         {"step": 15, "component": "Optional LLM", "value": "not run", "why": "No call unless a key exists and a reviewer explicitly requests it.", "effect": "Never blocks deterministic review.", "version": "opt_in"},
-        {"step": 16, "component": "Reviewer decision", "value": case.get("feedback") or [], "why": "Human feedback is stored separately.", "effect": "Does not rewrite the original decision trace.", "version": "feedback_v1"},
+        {"step": 16, "component": "Reviewer governance", "value": review_governance, "why": "Only sanitized governance state and approved decision are public; reviewer identities and notes remain private.", "effect": "One review cannot unlock evaluation metrics or rewrite the original decision trace.", "version": "review_governance_v2"},
     ]
     trace_scope = case.get("data_scope") or (DATA_SCOPE_REAL if source.upper() in {"CFPB", "FTC"} else "authorized_public_ads")
     return {"case_id": case.get("case_id"), "data_scope": trace_scope, "score_disclaimer": "Priority score, not a calibrated probability of violation.", "authoritative_strategy": CURRENT_STRATEGY.version_id, "evaluated_strategy": strategy.version_id, "steps": steps, "complete": all(item["value"] is not None for item in steps)}
@@ -379,12 +401,12 @@ CURATED_BENCHMARK_CASES = benchmark_cases()
 def holdout_benchmark_cases() -> list[dict[str, object]]:
     """A held-out evaluation set authored AFTER candidate v2.1 was frozen.
 
-    Unlike the 60 curated scenarios, these were never inspected while writing v2.1's
-    category-precedence or routing rules, so agreement here estimates generalization
-    rather than regression coverage. They deliberately include realistic surface forms
+    Unlike the curated development scenarios, these were never inspected while writing v2.1's
+    category-precedence or routing rules, so agreement here checks transfer across this
+    same-author manifest rather than regression coverage. They deliberately include surface forms
     the keyword engine is expected to miss (novel synonyms, slang, non-keyword phrasings)
-    so the generalization gap is visible rather than hidden. The author is the same person,
-    which remains a limitation shared with the curated set.
+    so the development-to-held-out gap is visible rather than hidden. The author is the same person,
+    so this is not independent evidence of generalization to unseen or production ads.
     """
     rows: list[dict[str, object]] = []
     # (text, expected_category, expected_routing, language, market, vertical)
@@ -418,6 +440,8 @@ HOLDOUT_BENCHMARK_CASES = holdout_benchmark_cases()
 
 def run_benchmark(strategy: StrategyVersion = CURRENT_STRATEGY, cases: Iterable[dict[str, object]] | None = None) -> dict[str, object]:
     rows = list(cases or CURATED_BENCHMARK_CASES)
+    development_scenario_count = len(CURATED_BENCHMARK_CASES)
+    heldout_scenario_count = len(HOLDOUT_BENCHMARK_CASES)
     results = []
     started = time.perf_counter()
     for case in rows:
@@ -496,8 +520,11 @@ def run_benchmark(strategy: StrategyVersion = CURRENT_STRATEGY, cases: Iterable[
             "checks": promotion_checks,
             "blockers": blockers,
             "scope_caveat": (
-                "These 60 scenarios are the development set candidate v2.1 was remediated against, so agreement "
-                "measures regression coverage, not generalization to unseen ads. No held-out set exists yet."
+                f"These {development_scenario_count} scenarios are the development set candidate v2.1 was "
+                "remediated against, so agreement measures regression coverage, not generalization to unseen "
+                f"ads. A separate {heldout_scenario_count}-scenario same-author held-out set checks "
+                "transfer across its surface forms and remains outside this development regression gate; "
+                "it is not external generalization evidence."
             ),
             "decision": (
                 "Regression set clean; eligible for controlled human review only. Because v2.1 was tuned against "

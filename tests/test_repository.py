@@ -12,11 +12,15 @@ def _repository_db(path) -> None:
             CREATE TABLE cfpb_complaints AS SELECT
               'cfpb-late-900'::VARCHAR case_id, 'ordinary complaint text'::VARCHAR case_text,
               'loan'::VARCHAR product, 'billing'::VARCHAR issue, 'CA'::VARCHAR state,
-              'https://example.test'::VARCHAR source_url
+              'https://example.test'::VARCHAR source_url, true::BOOLEAN has_public_narrative,
+              'ordinary complaint text'::VARCHAR public_narrative,
+              NULL::VARCHAR structured_summary, 'public_narrative'::VARCHAR text_kind,
+              TIMESTAMP '2026-01-01 00:00:00' retrieved_at
         """)
         db.execute("""
             CREATE TABLE ads (
-              case_id VARCHAR, ad_text VARCHAR, advertiser_name VARCHAR, source_url VARCHAR
+              case_id VARCHAR, ad_text VARCHAR, advertiser_name VARCHAR, source_url VARCHAR,
+              retrieved_at TIMESTAMP
             )
         """)
         db.execute("""
@@ -72,7 +76,8 @@ def test_cfpb_feedback_rejects_enforcement_decisions_server_side(tmp_path, monke
         repository.save_feedback("cfpb-late-900", "reject", reviewer_id="reviewer-1")
     saved = repository.save_feedback("cfpb-late-900", "relevant prior", reviewer_id="reviewer-1")
     assert saved["reviewer_decision"] == "relevant prior"
-    assert saved["reviewer_id"] == "reviewer-1"
+    assert saved["review_governance"]["state"] == "REVIEWER_1_COMPLETE"
+    assert "reviewer_id" not in saved
 
 
 def test_case_detail_fetches_single_case_with_trace() -> None:
@@ -105,3 +110,70 @@ def test_overview_never_sums_mixed_granularity_records() -> None:
     ftc_source = next(s for s in data["sources"] if s["key"] == "ftc")
     assert ftc_source["records"] == aggregate_rows
     assert "not case records" in ftc_source["detail"]
+
+
+def test_cfpb_text_origin_survives_repository_list_and_detail() -> None:
+    rows = repository.cases(limit=1000)
+    public = next(item for item in rows if item["has_public_narrative"])
+    summary = next(item for item in rows if not item["has_public_narrative"])
+    assert public["text_kind"] == "public_narrative"
+    assert public["text_label"] == "Public consumer narrative"
+    assert public["public_narrative"]
+    assert public["structured_summary"] is None
+    assert summary["text_kind"] == "structured_summary"
+    assert summary["text_label"] == "Structured complaint summary"
+    assert summary["public_narrative"] is None
+    assert summary["structured_summary"]
+    detail = repository.case_detail(summary["case_id"])
+    assert detail is not None
+    assert detail["has_public_narrative"] is False
+    assert detail["structured_summary"] == summary["structured_summary"]
+
+
+def test_overview_cfpb_text_counts_are_dynamic_from_the_database() -> None:
+    data = repository.overview()
+    with duckdb.connect(str(repository.settings.db_path), read_only=True) as db:
+        expected = db.execute("""
+            SELECT count(*), count(*) FILTER (WHERE has_public_narrative),
+                   count(*) FILTER (WHERE NOT has_public_narrative)
+            FROM cfpb_complaints
+        """).fetchone()
+    assert (
+        data["cfpb_derived_cases"],
+        data["cfpb_public_narrative_cases"],
+        data["cfpb_structured_summary_cases"],
+    ) == expected
+    assert data["cfpb_derived_cases"] == data["cfpb_public_narrative_cases"] + data["cfpb_structured_summary_cases"]
+
+
+def test_unknown_case_detail_has_no_category_specific_policy_fallback() -> None:
+    rows = repository.cases(category="Uncategorized / Needs Review", limit=1)
+    assert rows
+    detail = repository.case_detail(rows[0]["case_id"])
+    assert detail is not None
+    assert detail["policies"] == []
+    assert detail["policy_selection"]["status"] == "no_category_specific_match"
+    assert detail["policy_selection"]["matched_rule_ids"] == []
+    assert detail["general_policy_guidance"]
+    assert detail["general_policy_guidance"][0]["selection_scope"] == "general_non_category_specific"
+
+
+def test_system_provenance_states_model_and_tiktok_controls() -> None:
+    provenance = repository.system_provenance()
+    controls = " ".join(provenance["controls"]).lower()
+    assert "server enablement" in controls
+    assert "operator-triggered local request" in controls
+    assert "disabled in public-demo mode" in controls
+    assert "rate-budgeted" in controls
+    authorized_scope = provenance["data_scopes"]["authorized_public_ads"].lower()
+    assert "meta creatives" in authorized_scope
+    assert "tiktok raw-page" in authorized_scope
+    assert "not yet normalized" in authorized_scope
+
+
+def test_launch_readiness_keeps_uw_aggregates_distinct_from_ad_records() -> None:
+    evidence = repository.launch_readiness()["public_evidence"]
+    assert evidence["source_ads_represented_in_aggregates"] == 500
+    assert evidence["row_level_ad_records"] == 0
+    assert evidence["evidence_scope"] == "derived_aggregate_only"
+    assert "no row-level ads" in evidence["why"].lower()

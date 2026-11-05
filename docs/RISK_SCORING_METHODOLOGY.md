@@ -24,8 +24,9 @@ classifier:
 
 The optional LLM layer (see [`EVALUATION_REPORT.md`](EVALUATION_REPORT.md) and
 [`src/risk/comparison.py`](../src/risk/comparison.py)) is a *second opinion* for comparison only. It
-never overrides the deterministic recommendation and is called only when `OPENAI_API_KEY` is set
-**and** a reviewer explicitly triggers the comparison through the POST action.
+never overrides the deterministic recommendation. A call requires a provider key,
+`ADSHIELD_LLM_ASSISTANCE_ENABLED=true`, and an operator-triggered local POST action; public-demo mode
+denies model calls. The local prototype does not authenticate that action.
 
 ## 2. Risk score components
 
@@ -35,15 +36,15 @@ The **authoritative v1 engine** applies no category boost at all — the score i
 
 ```
 # deterministic_rules_v1 (authoritative), src/risk/scoring.py
-risk_score = min(0.98,  0.12                                # base prior (every case starts here)
-                       + source_prior                       # 0.22 for CFPB, 0.08 otherwise
+risk_score = min(0.98,  0.12                                # base review weight (fixed floor)
+                       + source_scope_weight                # 0.22 for CFPB, 0.08 otherwise
                        + 0.115 * unique_semantic_term_count)
 ```
 
 | Component | Value | Rationale |
 |---|---|---|
-| Base prior | `0.12` | Floor so that even no-signal cases carry minimal review weight. |
-| Source prior | `0.22` (CFPB) / `0.08` (Meta/other) | CFPB cases are consumer-harm complaints and skew toward regulated, higher-risk products; Meta creatives are general ads. |
+| Base review weight | `0.12` | Fixed floor so that even no-signal cases carry minimal review weight; not an empirical prevalence estimate. |
+| Source-scope heuristic | `0.22` (CFPB) / `0.08` (Meta/other) | Hand-set routing weight reflecting that CFPB rows are complaint records and Meta creatives are general ads; not a measured base rate. |
 | Evidence contribution | `0.115 × unique semantic term count` | A phrase may appear in both an operational group and the taxonomy for explanation, but contributes to the score only once. |
 | Cap | `0.98` | The engine never claims certainty. |
 
@@ -76,13 +77,14 @@ overlap. The UI may show the same phrase under two explanatory lenses, but scori
 canonical semantic term. English terms match on word boundaries to avoid false hits (e.g. "secured"
 does not match "cure"). Novel homophones and cultural context are not claimed as automated coverage.
 
-### Source prior
+### Source-scope heuristic
 
-The source prior encodes *base rate*, not guilt. CFPB complaints are pre-filtered to regulated
-financial products (loans, debt collection, credit reporting, money transfer), so the prior is
-higher. Meta Ad Library creatives are unfiltered commercial ads, so the prior is lower and the score
-relies more heavily on extracted evidence. The prior is the single most important reason the score
-must not be read as a violation probability — it reflects which dataset the text came from.
+The implementation applies a hand-set source-scope weight, not an empirical base rate. CFPB complaints
+are pre-filtered to regulated financial products (loans, debt collection, credit reporting, money
+transfer), so that routing weight is higher. Meta Ad Library creatives are general commercial ads, so
+their weight is lower and the score relies more heavily on extracted evidence. This heuristic is a key
+reason the score must not be read as a violation probability: it reflects which dataset the text came
+from, not measured harm prevalence in that source.
 
 ## 3. Severity thresholds
 
@@ -138,10 +140,10 @@ not confident — high-confidence extremes are the only cases eligible for autom
 
 Reproducible from `score_case(...)` in [`src/risk/scoring.py`](../src/risk/scoring.py):
 
-| Case | Evidence | Score | Severity | Confidence | Action |
+| Case | Unique semantic terms | Score | Severity | Confidence | Action |
 |---|---:|---:|---|---:|---|
 | Benign credit-card billing dispute (CFPB prior) | 1 | 0.455 | medium | 0.650 | use as risk prior |
-| "Guaranteed returns, double your money, add me on WhatsApp" | 4 | 0.660 | high | 0.860 | escalate to human review |
+| "Guaranteed returns, double your money, add me on WhatsApp" | 3 | 0.545 | medium | 0.790 | escalate to human review |
 | `无视征信，黑户可贷，秒批，加微了解。` (loan) | 4 | 0.660 | high | 0.860 | escalate to human review |
 | `七天瘦，神药根治，100% guaranteed.` (supplement) | 5 | 0.775 | high | 0.930 | soft reject (human review required) |
 
@@ -164,8 +166,7 @@ prioritization and explanation aid, not an automated adjudicator.
 
 ## 7. False-positive / false-negative tradeoff
 
-The thresholds are deliberately **recall-leaning** for the review queue and **precision-leaning** for
-automated rejection:
+The thresholds deliberately cast a broad review queue while keeping any rejection route conservative:
 
 - **Escalation is cheap, missed harm is expensive.** The mid-band (`0.40–0.85`) and the
   `confidence < 0.68` rule push a large share of cases to human review rather than auto-approving.
@@ -176,16 +177,17 @@ automated rejection:
   evidence coverage. These two numbers share evidence inputs and are not claimed to be statistically
   independent or calibrated probabilities.
 - **The tradeoff is tunable.** Lowering the evidence increment or raising the source prior shifts
-  volume between the queue and auto-decision lanes. Because precision/recall are only computable once
-  reviewers label cases, the engine never reports a precision/recall figure it cannot back with real
-  feedback (the dashboard shows "Awaiting labels" until then).
+  volume between the queue and auto-decision lanes. Precision, recall, and F1 remain withheld until
+  governance-approved consensus or adjudicated authorized-ad labels exist; an ordinary review,
+  self-declared identity, reviewer disagreement, or complaint-prior feedback is insufficient.
 
 ## 8. Why public CFPB/FTC data are risk *priors*, not ground-truth ad violations
 
-AdShield AI uses public FTC Consumer Sentinel aggregates and CFPB consumer complaints to learn
-**vocabulary and base rates** for consumer harm — what fraudulent and high-risk offers tend to say,
-which categories and markets generate the most complaints. They are used as **priors**, not labels,
-because:
+AdShield AI uses public FTC Consumer Sentinel aggregates and CFPB consumer complaints to derive
+**harm vocabulary and descriptive source context** — terms found in complaints and aggregate counts
+of which categories and markets generate more reports in these sources. The fixed scoring weights are
+hand-set heuristics, not learned or calibrated base rates. These sources are used as **priors**, not
+labels, because:
 
 - **A CFPB complaint is not an adjudicated ad.** It is a consumer's report about a financial product
   or company. It is unverified, may be resolved in the company's favor, and is usually not about a

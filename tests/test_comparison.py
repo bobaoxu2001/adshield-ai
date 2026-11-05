@@ -1,4 +1,8 @@
-from src.risk import comparison
+from types import SimpleNamespace
+
+import pytest
+
+from src.risk import comparison, llm_evaluator
 from src.risk.comparison import rule_vs_llm_comparison
 
 
@@ -53,3 +57,55 @@ def test_llm_failure_is_isolated_per_case(monkeypatch) -> None:
     assert result["failure_count"] == 1
     assert result["cases"][0]["llm_error"] == "TimeoutError"
     assert result["cases"][0]["deterministic"]["recommended_action"] == "soft reject"
+
+
+@pytest.mark.parametrize(
+    ("public_demo", "server_enabled", "expected_status"),
+    [(False, False, "disabled_server"), (True, True, "disabled_public_demo")],
+)
+def test_key_presence_alone_or_public_demo_cannot_trigger_provider(
+    monkeypatch, public_demo: bool, server_enabled: bool, expected_status: str
+) -> None:
+    row = {
+        "case_id": "sample", "source": "Meta", "language": "en", "case_text": "guaranteed loan",
+        "product": "commercial advertisement", "risk_category": "Financial Scam / High-Risk Financial Services",
+        "risk_score": 0.8, "severity": "high", "recommended_action": "soft reject", "confidence": 0.8,
+        "evidence_json": "[]",
+    }
+    monkeypatch.setattr(llm_evaluator, "settings", SimpleNamespace(
+        openai_api_key="configured-secret",
+        llm_assistance_enabled=server_enabled,
+        public_demo=public_demo,
+    ))
+    monkeypatch.setattr(comparison, "_sample_rows", lambda _limit: [row])
+    calls = []
+    monkeypatch.setattr(comparison, "evaluate_with_openai", lambda payload: calls.append(payload) or None)
+    result = comparison.rule_vs_llm_comparison(limit=1, run_llm=True)
+    assert calls == []
+    assert result["llm_available"] is False
+    assert result["model_assistance_status"] == expected_status
+
+
+def test_model_call_budget_is_enforced_across_local_requests(monkeypatch) -> None:
+    row = {
+        "case_id": "sample", "source": "Meta", "language": "en", "case_text": "guaranteed loan",
+        "product": "commercial advertisement", "risk_category": "Financial Scam / High-Risk Financial Services",
+        "risk_score": 0.8, "severity": "high", "recommended_action": "soft reject", "confidence": 0.8,
+        "evidence_json": "[]",
+    }
+    monkeypatch.setattr(comparison, "settings", SimpleNamespace(
+        db_path=comparison.settings.db_path,
+        openai_model="test-model",
+        llm_max_batch_size=5,
+        llm_case_budget_per_minute=1,
+        llm_batch_timeout_seconds=45,
+    ))
+    monkeypatch.setattr(comparison, "llm_available", lambda: True)
+    monkeypatch.setattr(comparison, "model_assistance_status", lambda: "available")
+    monkeypatch.setattr(comparison, "_sample_rows", lambda _limit: [row])
+    monkeypatch.setattr(comparison, "evaluate_with_openai", lambda _payload: None)
+    comparison._MODEL_CALL_TIMES.clear()
+    comparison.rule_vs_llm_comparison(limit=1, run_llm=True)
+    with pytest.raises(comparison.ModelCallBudgetExceeded):
+        comparison.rule_vs_llm_comparison(limit=1, run_llm=True)
+    comparison._MODEL_CALL_TIMES.clear()

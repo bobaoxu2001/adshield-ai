@@ -24,6 +24,12 @@ def test_llm_comparison_endpoint_is_safe_without_key() -> None:
     assert body["llm_available"] is False
     assert "cases" in body
     assert isinstance(body["cases"], list)
+    assert body["model_assistance_status"] in {"disabled_server", "disabled_public_demo", "unavailable_no_key"}
+
+
+def test_llm_comparison_batch_is_capped_at_five() -> None:
+    response = client.post("/api/llm-comparison/run?limit=6")
+    assert response.status_code == 422
 
 
 def test_lifecycle_product_endpoints_keep_scopes_separate() -> None:
@@ -76,7 +82,10 @@ def test_launch_readiness_separates_benchmark_pass_from_production_hold() -> Non
     assert readiness["benchmark_gate"]["status"] == "eligible_for_review"
     assert readiness["status"] == "hold"
     assert any(item["key"] == "authorized_ad_records" for item in readiness["blockers"])
-    assert readiness["public_evidence"]["real_ad_records"] == 500
+    assert readiness["heldout_gate"]["status"] == "hold"
+    assert any(item["key"] == "heldout_category_agreement" for item in readiness["blockers"])
+    assert readiness["public_evidence"]["source_ads_represented_in_aggregates"] == 500
+    assert readiness["public_evidence"]["row_level_ad_records"] == 0
     assert readiness["public_evidence"]["promotion_eligible"] is False
 
 

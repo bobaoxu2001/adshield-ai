@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import re
@@ -32,8 +33,18 @@ from src.risk.lifecycle import (
     run_benchmark,
     strategy_evaluation,
 )
-from src.risk.policy_retriever import retrieve_policy_rules
+from src.risk.policy_retriever import general_policy_guidance, retrieve_policy_rules
 from src.risk.public_evidence import public_evidence_registry
+from src.risk.review_governance import (
+    ADJUDICATION_REQUIRED,
+    METRIC_LABEL_DECISIONS,
+    REVIEWER_1_COMPLETE,
+    UNREVIEWED,
+    ensure_review_tables,
+    review_snapshot,
+    reviewer_has_submitted,
+    reviewer_ids,
+)
 from src.risk.scoring import score_case
 from src.risk.taxonomy import MANDARIN_TERMS
 
@@ -46,14 +57,67 @@ REQUIRED_TABLES = frozenset({
     "cfpb_complaints", "ftc_fraud_categories", "ads", "ad_risk_scores", "policy_rules",
     "risk_taxonomy_versions", "risk_signals", "risk_exceptions", "policy_packs",
     "strategy_versions", "curated_benchmark_cases", "strategy_shadow_results",
+    "human_review_feedback", "reviewer_identity_audit", "review_adjudications", "deployment_metadata",
 })
+
+REQUIRED_COLUMNS = {
+    "cfpb_complaints": frozenset({
+        "case_id", "case_text", "has_public_narrative", "public_narrative",
+        "structured_summary", "text_kind", "retrieved_at",
+    }),
+    "ftc_fraud_categories": frozenset({"record_id", "category", "report_count", "retrieved_at"}),
+    "ads": frozenset({"case_id", "ad_text", "source_url", "retrieved_at"}),
+    "ad_risk_scores": frozenset({
+        "case_id", "source", "risk_score", "risk_category", "decision_scope",
+        "evidence_json", "matched_policy_rule_ids_json", "policy_selection_status", "evaluated_at",
+    }),
+    "policy_rules": frozenset({"rule_id", "category", "source_url", "last_checked"}),
+    "risk_taxonomy_versions": frozenset({"category_id", "name", "version", "status"}),
+    "risk_signals": frozenset({"signal_id", "category_id", "enabled", "version"}),
+    "risk_exceptions": frozenset({"exception_id", "status", "version"}),
+    "policy_packs": frozenset({"policy_pack_id", "status", "version", "data_scope"}),
+    "strategy_versions": frozenset({"version_id", "status", "authoritative"}),
+    "curated_benchmark_cases": frozenset({"scenario_id", "data_scope", "expected_category", "expected_routing"}),
+    "strategy_shadow_results": frozenset({"shadow_result_id", "case_id", "candidate_strategy_version"}),
+    "human_review_feedback": frozenset({"feedback_id", "case_id", "reviewer_decision", "notes", "created_at"}),
+    "reviewer_identity_audit": frozenset({"feedback_id", "reviewer_id", "reviewer_role", "recorded_at"}),
+    "review_adjudications": frozenset({
+        "adjudication_id", "case_id", "adjudicated_decision", "notes",
+        "adjudicator_id", "adjudicator_role", "created_at",
+    }),
+    "deployment_metadata": frozenset({"snapshot_revision", "built_at", "cfpb_rows", "score_rows", "source_kind"}),
+}
+
+RUNTIME_DEPENDENCIES = ("duckdb", "fastapi", "pydantic")
 
 _CASE_TEXTS = """
     WITH case_texts AS (
-      SELECT case_id, case_text, product, issue, state, 'CFPB' source_name, source_url FROM cfpb_complaints
+      SELECT case_id, case_text, product, issue, state, 'CFPB' source_name, source_url,
+             has_public_narrative, public_narrative, structured_summary, text_kind, retrieved_at
+      FROM cfpb_complaints
       UNION ALL
-      SELECT case_id, ad_text, 'Commercial ad', advertiser_name, NULL, 'Meta', source_url FROM ads
+      SELECT case_id, ad_text, 'Commercial ad', advertiser_name, NULL, 'Meta', source_url,
+             NULL::BOOLEAN, NULL::VARCHAR, NULL::VARCHAR, 'authorized_ad_creative', retrieved_at
+      FROM ads
     )
+"""
+
+_CASE_PROJECTION = """
+    s.case_id, s.source, s.case_date, s.language, s.risk_score, s.risk_category,
+    s.severity, s.recommended_action, s.needs_human_review, s.decision_scope, s.confidence,
+    c.case_text, c.product, c.issue, c.state, c.source_url, c.retrieved_at,
+    coalesce(c.has_public_narrative, false) has_public_narrative,
+    c.public_narrative, c.structured_summary, c.text_kind,
+    CASE c.text_kind
+      WHEN 'public_narrative' THEN 'Public consumer narrative'
+      WHEN 'structured_summary' THEN 'Structured complaint summary'
+      ELSE 'Authorized ad creative'
+    END text_label,
+    CASE c.text_kind
+      WHEN 'public_narrative' THEN 'Original public consumer complaint narrative published by the CFPB; descriptive research evidence only, not ad-level enforcement ground truth.'
+      WHEN 'structured_summary' THEN 'Deterministically generated from CFPB product, issue, and sub-issue fields because no public consumer narrative was available; this is not source narrative text.'
+      ELSE 'Creative text from an authorized public-ad source record; source authorization and decision scope still govern its use.'
+    END text_provenance
 """
 
 _CASE_FILTERS = """
@@ -89,30 +153,177 @@ def _records(db: duckdb.DuckDBPyConnection, sql: str, params: list[object] | Non
     return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
 
-def database_health() -> dict[str, object]:
+def liveness_health() -> dict[str, object]:
+    return {
+        "status": "alive",
+        "live": True,
+        "service": "adshield-api",
+        "checked_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def readiness_health() -> dict[str, object]:
+    dependency_status = {name: importlib.util.find_spec(name) is not None for name in RUNTIME_DEPENDENCIES}
+    result: dict[str, object] = {
+        "status": "unready",
+        "ready": False,
+        "database_ready": False,
+        "database_file": settings.db_path.name,
+        "missing_tables": sorted(REQUIRED_TABLES),
+        "missing_columns": {},
+        "runtime_dependencies": dependency_status,
+        "counts": {"cfpb_cases": 0, "score_rows": 0, "authorized_ad_rows": 0},
+        "orphan_score_records": None,
+        "unscored_case_records": None,
+        "invalid_evidence_json_records": None,
+        "invalid_cfpb_text_semantics": None,
+        "snapshot_revision": None,
+        "checks": {},
+    }
     if not settings.db_path.exists():
-        return {"ready": False, "missing_tables": sorted(REQUIRED_TABLES), "database_path": str(settings.db_path)}
-    with duckdb.connect(str(settings.db_path), read_only=True) as db:
-        present = {str(row[0]) for row in db.execute("SHOW TABLES").fetchall()}
-    missing = sorted(REQUIRED_TABLES - present)
-    return {"ready": not missing, "missing_tables": missing, "database_path": str(settings.db_path)}
+        result["reason"] = "Data mart is missing"
+        result["checks"] = {"database_exists": False, "runtime_dependencies": all(dependency_status.values())}
+        return result
+
+    try:
+        with duckdb.connect(str(settings.db_path), read_only=True) as db:
+            present = {str(row[0]) for row in db.execute("SHOW TABLES").fetchall()}
+            missing_tables = sorted(REQUIRED_TABLES - present)
+            missing_columns: dict[str, list[str]] = {}
+            for table, expected in REQUIRED_COLUMNS.items():
+                if table not in present:
+                    continue
+                actual = {str(row[0]) for row in db.execute(f"DESCRIBE {table}").fetchall()}
+                absent = sorted(expected - actual)
+                if absent:
+                    missing_columns[table] = absent
+
+            counts = {"cfpb_cases": 0, "score_rows": 0, "authorized_ad_rows": 0}
+            orphan_scores = None
+            unscored_cases = None
+            invalid_json = None
+            invalid_text_semantics = None
+            revision = None
+            if not missing_tables and not missing_columns:
+                counts = {
+                    "cfpb_cases": int(db.execute("SELECT count(*) FROM cfpb_complaints").fetchone()[0]),
+                    "score_rows": int(db.execute("SELECT count(*) FROM ad_risk_scores").fetchone()[0]),
+                    "authorized_ad_rows": int(db.execute("SELECT count(*) FROM ads").fetchone()[0]),
+                }
+                orphan_scores = int(db.execute("""
+                    WITH cases AS (
+                      SELECT case_id FROM cfpb_complaints
+                      UNION ALL SELECT case_id FROM ads
+                    )
+                    SELECT count(*) FROM ad_risk_scores s
+                    LEFT JOIN cases c USING (case_id)
+                    WHERE c.case_id IS NULL
+                """).fetchone()[0])
+                unscored_cases = int(db.execute("""
+                    WITH cases AS (
+                      SELECT case_id FROM cfpb_complaints
+                      UNION ALL SELECT case_id FROM ads
+                    )
+                    SELECT count(*) FROM cases c
+                    LEFT JOIN ad_risk_scores s USING (case_id)
+                    WHERE s.case_id IS NULL
+                """).fetchone()[0])
+                invalid_json = 0
+                for value, in db.execute("SELECT evidence_json FROM ad_risk_scores").fetchall():
+                    try:
+                        parsed = json.loads(str(value or "[]"))
+                        invalid_json += int(not isinstance(parsed, list))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        invalid_json += 1
+                invalid_text_semantics = int(db.execute("""
+                    SELECT count(*) FROM cfpb_complaints
+                    WHERE (has_public_narrative AND (
+                             text_kind <> 'public_narrative'
+                             OR trim(coalesce(public_narrative, '')) = ''
+                             OR structured_summary IS NOT NULL
+                           ))
+                       OR (NOT has_public_narrative AND (
+                             text_kind <> 'structured_summary'
+                             OR trim(coalesce(structured_summary, '')) = ''
+                             OR public_narrative IS NOT NULL
+                           ))
+                """).fetchone()[0])
+                metadata = db.execute("""
+                    SELECT snapshot_revision FROM deployment_metadata
+                    WHERE trim(coalesce(snapshot_revision, '')) <> ''
+                    ORDER BY built_at DESC LIMIT 1
+                """).fetchone()
+                revision = str(metadata[0]) if metadata else None
+
+            checks = {
+                "database_exists": True,
+                "runtime_dependencies": all(dependency_status.values()),
+                "required_tables": not missing_tables,
+                "required_columns": not missing_columns,
+                "cfpb_rows_present": counts["cfpb_cases"] > 0,
+                "score_rows_present": counts["score_rows"] > 0,
+                "no_orphan_scores": orphan_scores == 0,
+                "all_cases_scored": unscored_cases == 0,
+                "evidence_json_parseable": invalid_json == 0,
+                "cfpb_text_semantics_valid": invalid_text_semantics == 0,
+                "snapshot_revision_identifiable": bool(revision),
+            }
+            ready = all(checks.values())
+            result.update({
+                "status": "ready" if ready else "unready",
+                "ready": ready,
+                "database_ready": ready,
+                "missing_tables": missing_tables,
+                "missing_columns": missing_columns,
+                "counts": counts,
+                "orphan_score_records": orphan_scores,
+                "unscored_case_records": unscored_cases,
+                "invalid_evidence_json_records": invalid_json,
+                "invalid_cfpb_text_semantics": invalid_text_semantics,
+                "snapshot_revision": revision,
+                "checks": checks,
+                "reason": None if ready else "One or more fail-closed readiness checks did not pass",
+            })
+    except Exception as exc:
+        result.update({
+            "reason": "Data mart could not be validated",
+            "error_type": type(exc).__name__,
+            "checks": {"database_exists": True, "runtime_dependencies": all(dependency_status.values())},
+        })
+    return result
+
+
+def database_health() -> dict[str, object]:
+    """Backward-compatible name for the fail-closed readiness contract."""
+    return readiness_health()
 
 
 def overview() -> dict[str, object]:
     with _connect() as db:
-        counts = db.execute("SELECT (SELECT count(*) FROM cfpb_complaints), (SELECT count(*) FROM ftc_fraud_categories), (SELECT count(*) FROM ads), (SELECT count(*) FROM ad_risk_scores)").fetchone()
+        counts = db.execute("""
+            SELECT (SELECT count(*) FROM cfpb_complaints),
+                   (SELECT count(*) FROM cfpb_complaints WHERE has_public_narrative),
+                   (SELECT count(*) FROM cfpb_complaints WHERE NOT has_public_narrative),
+                   (SELECT count(*) FROM ftc_fraud_categories),
+                   (SELECT count(*) FROM ads),
+                   (SELECT count(*) FROM ad_risk_scores)
+        """).fetchone()
         high = db.execute("SELECT count(*) FROM ad_risk_scores WHERE risk_score >= 0.65").fetchone()[0]
         review = db.execute("SELECT count(*) FROM ad_risk_scores WHERE needs_human_review").fetchone()[0]
         auto_cases = db.execute("SELECT count(*) FROM ad_risk_scores WHERE NOT needs_human_review AND source = 'Meta'").fetchone()[0]
         latest = db.execute("SELECT max(evaluated_at) FROM ad_risk_scores").fetchone()[0]
         retrieval = db.execute("SELECT retrieval_path FROM cfpb_complaints LIMIT 1").fetchone()
-    cfpb_count, ftc_count, ads_count, scored = map(int, counts)
+        cfpb_retrieved_at = db.execute("SELECT max(retrieved_at) FROM cfpb_complaints").fetchone()[0]
+    cfpb_count, cfpb_public_narratives, cfpb_structured_summaries, ftc_count, ads_count, scored = map(int, counts)
     return {
         # Case-level and aggregate records are counted separately and never summed.
         # The 83 FTC rows are aggregate breakdowns (each row summarizes many thousands of
         # consumer reports), so adding them to individual CFPB narratives would produce a
         # mixed-granularity total that describes neither population.
         "case_level_records": cfpb_count + ads_count,
+        "cfpb_derived_cases": cfpb_count,
+        "cfpb_public_narrative_cases": cfpb_public_narratives,
+        "cfpb_structured_summary_cases": cfpb_structured_summaries,
         "aggregate_reference_rows": ftc_count,
         "cases_analyzed": scored,
         "high_risk_cases": int(high),
@@ -120,9 +331,15 @@ def overview() -> dict[str, object]:
         "review_queue_size": int(review),
         "estimated_minutes_saved": int(auto_cases) * 3,
         "last_updated": str(latest) if latest else None,
+        "cfpb_retrieved_at": str(cfpb_retrieved_at) if cfpb_retrieved_at else None,
         "sources": [
             {"key": "ftc", "name": "FTC Consumer Sentinel", "records": ftc_count, "status": "loaded", "detail": "Official 2024 aggregate archive · category and state breakdowns, not case records"},
-            {"key": "cfpb", "name": "CFPB Complaints", "records": cfpb_count, "status": "loaded", "detail": (retrieval[0] if retrieval else "unknown").replace("_", " ")},
+            {
+                "key": "cfpb", "name": "CFPB Complaints", "records": cfpb_count, "status": "loaded",
+                "detail": (retrieval[0] if retrieval else "unknown").replace("_", " "),
+                "public_narrative_records": cfpb_public_narratives,
+                "structured_summary_records": cfpb_structured_summaries,
+            },
             {"key": "meta", "name": "Meta Ad Library", "records": ads_count, "status": "loaded" if ads_count else "optional", "detail": "Official API token required"},
         ],
     }
@@ -130,9 +347,8 @@ def overview() -> dict[str, object]:
 
 def cases(search: str = "", category: str = "", severity: str = "", language: str = "", source: str = "", action: str = "", limit: int = 200, offset: int = 0) -> list[dict[str, object]]:
     sql = _CASE_TEXTS + """
-        SELECT s.case_id, s.source, s.case_date, s.language, s.risk_score, s.risk_category,
-               s.severity, s.recommended_action, s.needs_human_review, s.decision_scope, s.confidence, c.case_text, c.product,
-               c.issue, c.state, c.source_url
+        SELECT
+    """ + _CASE_PROJECTION + """
         FROM ad_risk_scores s JOIN case_texts c USING (case_id)
     """ + _CASE_FILTERS + " ORDER BY s.risk_score DESC, s.case_date DESC NULLS LAST LIMIT ? OFFSET ?"
     params = [*_case_filter_params(search, category, severity, language, source, action), limit, offset]
@@ -150,9 +366,8 @@ def case_count(search: str = "", category: str = "", severity: str = "", languag
 
 
 _SINGLE_CASE_SQL = _CASE_TEXTS + """
-    SELECT s.case_id, s.source, s.case_date, s.language, s.risk_score, s.risk_category,
-           s.severity, s.recommended_action, s.needs_human_review, s.decision_scope, s.confidence, c.case_text, c.product,
-           c.issue, c.state, c.source_url
+    SELECT
+""" + _CASE_PROJECTION + """
     FROM ad_risk_scores s JOIN case_texts c USING (case_id)
     WHERE s.case_id = ?
 """
@@ -168,10 +383,45 @@ def case_detail(case_id: str) -> dict[str, object] | None:
         score = _records(db, "SELECT * FROM ad_risk_scores WHERE case_id = ?", [case_id])[0]
         rule_ids = json.loads(score.get("matched_policy_rule_ids_json") or "[]")
         policies = _records(db, "SELECT * FROM policy_rules WHERE rule_id IN (SELECT unnest(?::VARCHAR[]))", [rule_ids]) if rule_ids else []
-        feedback = _records(db, "SELECT * FROM human_review_feedback WHERE case_id = ? ORDER BY created_at DESC", [case_id])
+        governance = review_snapshot(db, case_id)
     score["evidence"] = json.loads(score.pop("evidence_json") or "[]")
     score["matched_policy_rule_ids"] = rule_ids
-    detail = {**base, **score, "policies": policies, "feedback": feedback}
+    policy_selection = {
+        "status": score.get("policy_selection_status") or ("category_specific_match" if policies else "no_category_specific_match"),
+        "requested_category": score.get("risk_category"),
+        "matched_rule_ids": rule_ids,
+        "explanation": score.get("policy_selection_explanation") or (
+            f"Selected {len(policies)} category-specific public policy reference(s)."
+            if policies else
+            "No category-specific policy reference selected. General guidance, if shown, is labelled non-category-specific."
+        ),
+    }
+    general_guidance = []
+    if not policies:
+        general_guidance = [
+            {
+                **rule.__dict__,
+                "selection_scope": "general_non_category_specific",
+                "label": "General policy guidance — not category-specific",
+            }
+            for rule in general_policy_guidance()
+        ]
+    detail = {
+        **base,
+        **score,
+        "policies": policies,
+        "policy_selection": policy_selection,
+        "general_policy_guidance": general_guidance,
+        "review_governance": {
+            **governance,
+            "metrics_eligible": bool(
+                governance["governance_approved"]
+                and governance["decision"] in METRIC_LABEL_DECISIONS
+                and str(score.get("source") or "").upper() == "META"
+                and score.get("decision_scope") == "ad_triage"
+            ),
+        },
+    }
     detail["decision_trace"] = decision_trace(detail, CURRENT_STRATEGY)
     detail["shadow_evaluation"] = {
         "label": "Candidate shadow result — does not replace the authoritative deterministic decision.",
@@ -179,6 +429,14 @@ def case_detail(case_id: str) -> dict[str, object] | None:
         "candidate": decision_trace(detail, CANDIDATE_STRATEGY),
     }
     return detail
+
+
+def _allowed_decisions(source: object, decision_scope: object) -> set[str]:
+    return (
+        {"relevant prior", "not relevant", "needs specialist review", "wrong category"}
+        if str(source).upper() == "CFPB" or decision_scope == "risk_prior"
+        else {"approve", "reject", "escalate", "wrong category", "false positive", "false negative"}
+    )
 
 
 def save_feedback(case_id: str, decision: str, notes: str = "", *, reviewer_id: str, reviewer_role: str = "reviewer") -> dict[str, object]:
@@ -190,28 +448,88 @@ def save_feedback(case_id: str, decision: str, notes: str = "", *, reviewer_id: 
     actor = Actor(reviewer_id, reviewer_role)
     require_permission(actor, "review.submit")
     with _connect(read_only=False) as db:
+        ensure_review_tables(db)
         record = db.execute("SELECT source, decision_scope FROM ad_risk_scores WHERE case_id = ?", [case_id]).fetchone()
         if not record:
             raise LookupError(f"Unknown case_id: {case_id}")
         validate_feedback_decision(decision)
         source, decision_scope = record
-        allowed = (
-            {"relevant prior", "not relevant", "needs specialist review", "wrong category"}
-            if str(source).upper() == "CFPB" or decision_scope == "risk_prior"
-            else {"approve", "reject", "escalate", "wrong category", "false positive", "false negative"}
-        )
+        allowed = _allowed_decisions(source, decision_scope)
         if decision not in allowed:
             raise ValueError(f"Decision {decision!r} is not permitted for {decision_scope} scope")
+        state = str(review_snapshot(db, case_id)["state"])
+        if state not in {UNREVIEWED, REVIEWER_1_COMPLETE}:
+            raise ValueError(f"Case review state is {state}; no additional independent review may be submitted")
+        if reviewer_has_submitted(db, case_id, actor.actor_id):
+            raise ValueError("A reviewer may submit only one independent review per case")
         payload = {"feedback_id": str(uuid.uuid4()), "case_id": case_id, "reviewer_decision": decision, "notes": notes, "created_at": datetime.now(UTC).isoformat()}
-        db.execute("INSERT INTO human_review_feedback VALUES (?, ?, ?, ?, ?)", list(payload.values()))
+        db.execute("BEGIN TRANSACTION")
+        try:
+            db.execute("""
+                INSERT INTO human_review_feedback
+                  (feedback_id, case_id, reviewer_decision, notes, created_at)
+                VALUES (?, ?, ?, ?, ?)
+            """, list(payload.values()))
+            db.execute("""
+                INSERT INTO reviewer_identity_audit
+                  (feedback_id, reviewer_id, reviewer_role, recorded_at)
+                VALUES (?, ?, ?, ?)
+            """, [payload["feedback_id"], actor.actor_id, actor.role, payload["created_at"]])
+            updated = review_snapshot(db, case_id)
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+    return {
+        "case_id": case_id,
+        "reviewer_decision": decision,
+        "created_at": payload["created_at"],
+        "review_governance": updated,
+    }
+
+
+def adjudicate_feedback(
+    case_id: str,
+    decision: str,
+    notes: str = "",
+    *,
+    adjudicator_id: str,
+    adjudicator_role: str = "senior_reviewer",
+) -> dict[str, object]:
+    if not getattr(settings, "feedback_writable", True):
+        raise PermissionError("The public Vercel demo is read-only; adjudication is available only in a governed local deployment.")
+    actor = Actor(adjudicator_id, adjudicator_role)
+    require_permission(actor, "review.adjudicate")
+    with _connect(read_only=False) as db:
+        ensure_review_tables(db)
+        record = db.execute("SELECT source, decision_scope FROM ad_risk_scores WHERE case_id = ?", [case_id]).fetchone()
+        if not record:
+            raise LookupError(f"Unknown case_id: {case_id}")
+        validate_feedback_decision(decision)
+        source, decision_scope = record
+        if decision not in _allowed_decisions(source, decision_scope):
+            raise ValueError(f"Decision {decision!r} is not permitted for {decision_scope} scope")
+        snapshot = review_snapshot(db, case_id)
+        if snapshot["state"] != ADJUDICATION_REQUIRED:
+            raise ValueError("Adjudication is allowed only after two distinct reviewers disagree")
+        if actor.actor_id in reviewer_ids(db, case_id):
+            raise ValueError("The adjudicator must be distinct from both independent reviewers")
+        existing = int(db.execute("SELECT count(*) FROM review_adjudications WHERE case_id = ?", [case_id]).fetchone()[0])
+        if existing:
+            raise ValueError("This case has already been adjudicated")
+        created_at = datetime.now(UTC).isoformat()
         db.execute("""
-            CREATE TABLE IF NOT EXISTS reviewer_identity_audit (
-              feedback_id VARCHAR PRIMARY KEY, reviewer_id VARCHAR NOT NULL,
-              reviewer_role VARCHAR NOT NULL, recorded_at TIMESTAMP NOT NULL
-            )
-        """)
-        db.execute("INSERT INTO reviewer_identity_audit VALUES (?, ?, ?, ?)", [payload["feedback_id"], actor.actor_id, actor.role, payload["created_at"]])
-    return {**payload, "reviewer_id": actor.actor_id, "reviewer_role": actor.role}
+            INSERT INTO review_adjudications
+              (adjudication_id, case_id, adjudicated_decision, notes, adjudicator_id, adjudicator_role, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, [str(uuid.uuid4()), case_id, decision, notes, actor.actor_id, actor.role, created_at])
+        updated = review_snapshot(db, case_id)
+    return {
+        "case_id": case_id,
+        "adjudicated_decision": decision,
+        "created_at": created_at,
+        "review_governance": updated,
+    }
 
 
 def metrics() -> dict[str, object]:
@@ -226,8 +544,9 @@ def policies() -> list[dict[str, object]]:
 def llm_comparison(limit: int = 5, run_llm: bool = False) -> dict[str, object]:
     """Deterministic rule output vs. optional LLM output for a small sample of scored cases.
 
-    The deterministic engine is always the default. A paid LLM call is made only when
-    OPENAI_API_KEY is configured; otherwise the LLM column is an explicit empty state.
+    The deterministic engine is always the default. A paid LLM call requires explicit server
+    enablement, a provider key, a non-public local environment, and an operator-triggered request;
+    otherwise the LLM column is an explicit empty state.
     """
     return rule_vs_llm_comparison(limit=limit, run_llm=run_llm)
 
@@ -247,7 +566,7 @@ def mandarin_lab() -> dict[str, object]:
             {"capability": "normalized pinyin", "status": "tested", "scope": "canonical terms with explicit pinyin mappings"},
             {"capability": "split character", "status": "tested", "scope": "short punctuation or whitespace splits"},
             {"capability": "curated homophones", "status": "tested", "scope": f"{len(CURATED_HOMOPHONE_VARIANTS)} explicit variants"},
-            {"capability": "OCR / ASR text", "status": "adapter ready", "scope": "authorized upstream text only; no raw-media claim"},
+            {"capability": "OCR / ASR text", "status": "adapter ready", "scope": "provenance-tagged caller-supplied text; upstream identity is not authenticated; no raw-media claim"},
             {"capability": "novel homophones / cultural code words", "status": "human review", "scope": "not auto-promoted"},
         ],
         "curated_homophone_variants": [{"variant": variant, "canonical_term": values[0], "category": values[1]} for variant, values in CURATED_HOMOPHONE_VARIANTS.items()],
@@ -282,7 +601,7 @@ def benchmark_lab(include_results: bool = False) -> dict[str, object]:
     baseline = run_benchmark(CURRENT_STRATEGY)
     result = run_benchmark(CANDIDATE_STRATEGY)
     result["baseline"] = {key: baseline[key] for key in ("strategy_version", "category_agreement", "evidence_coverage", "routing_agreement", "false_positive_scenario_agreement", "promotion_gate")}
-    result["comparison_note"] = "Candidate v2.1 was remediated against these same frozen 60 scenarios, so its agreement is development-set regression coverage rather than generalization. Passing this curated gate does not authorize production promotion."
+    result["comparison_note"] = f"Candidate v2.1 was remediated against these same frozen {result['scenario_count']} scenarios, so its agreement is development-set regression coverage rather than generalization. Passing this curated gate does not authorize production promotion."
     if not include_results:
         result.pop("results", None)
     return result
@@ -293,11 +612,11 @@ def multimodal_text_evaluation(creative_text: str, ocr_text: str | None = None, 
 
 
 def holdout_benchmark() -> dict[str, object]:
-    """Generalization estimate on a held-out set authored after v2.1 was frozen.
+    """Same-author surface-form transfer check authored after v2.1 was frozen.
 
-    The 60 curated scenarios are the development set v2.1 was tuned against; this set was
-    not, so it estimates generalization rather than regression coverage. Numbers here are
-    expected to be materially lower than the development-set gate — that gap is the point.
+    The curated scenarios are the development set v2.1 was tuned against; this set was
+    not, so it checks transfer outside the tuning manifest rather than regression coverage.
+    It is not independent evidence about unseen or production ads.
     """
     dev_v1 = run_benchmark(CURRENT_STRATEGY)
     dev_v21 = run_benchmark(CANDIDATE_STRATEGY)
@@ -325,8 +644,8 @@ def holdout_benchmark() -> dict[str, object]:
         if not row["category_agreement"] or not row["routing_agreement"]
     ]
     return {
-        "data_scope": "holdout_generalization",
-        "label": "Held-out scenarios authored after v2.1 was frozen; estimates generalization, not regression coverage.",
+        "data_scope": "curated_holdout_benchmark",
+        "label": "Same-author held-out scenarios authored after v2.1 was frozen; checks transfer across these surface forms only, not external generalization.",
         "development_set": {"v1": summarize(dev_v1), "candidate_v2_1": summarize(dev_v21)},
         "holdout_set": {"v1": summarize(hold_v1), "candidate_v2_1": summarize(hold_v21)},
         "generalization_gap": {
@@ -334,10 +653,10 @@ def holdout_benchmark() -> dict[str, object]:
             "routing_agreement": round(float(dev_v21["routing_agreement"]) - float(hold_v21["routing_agreement"]), 3),
         },
         "readout": (
-            "Candidate v2.1 still beats v1 on unseen scenarios, but agreement drops sharply from the "
-            "development set. The gap is the honest cost of tuning rules against a fixed label set: most "
-            "held-out misses are novel phrasings, slang, and non-keyword synonyms the deterministic "
-            "matcher has no term for, which fall back to the default category."
+            "Candidate v2.1 beats v1 within these same-author held-out scenarios, but agreement drops "
+            "sharply from the development set. The gap is the honest cost of tuning rules against a fixed "
+            "label set: most held-out misses are phrasings, slang, and non-keyword synonyms the deterministic "
+            "matcher has no term for. This is not evidence of performance on unseen or production ads."
         ),
         "holdout_misses": misses,
     }
@@ -345,6 +664,7 @@ def holdout_benchmark() -> dict[str, object]:
 
 def launch_readiness() -> dict[str, object]:
     candidate = run_benchmark(CANDIDATE_STRATEGY)
+    heldout_candidate = run_benchmark(CANDIDATE_STRATEGY, cases=HOLDOUT_BENCHMARK_CASES)
     with _connect() as db:
         authorized_ads = int(db.execute("SELECT count(*) FROM ads").fetchone()[0])
         feedback_count = int(db.execute("SELECT count(*) FROM human_review_feedback").fetchone()[0])
@@ -364,12 +684,23 @@ def launch_readiness() -> dict[str, object]:
         reviewer_identity_coverage=round(identity_count / feedback_count, 3) if feedback_count else None,
         sla_compliance=None,
         policy_owner_approved=False,
+        heldout_category_agreement=float(heldout_candidate["category_agreement"]),
+        heldout_routing_agreement=float(heldout_candidate["routing_agreement"]),
     )
     readiness = promotion_readiness(evidence)
     public_evidence = public_evidence_registry()
     return {
         **readiness,
         "benchmark_gate": candidate["promotion_gate"],
+        "heldout_gate": {
+            "scenario_count": heldout_candidate["scenario_count"],
+            "category_agreement": heldout_candidate["category_agreement"],
+            "routing_agreement": heldout_candidate["routing_agreement"],
+            "status": "pass"
+            if float(heldout_candidate["category_agreement"]) >= 0.90
+            and float(heldout_candidate["routing_agreement"]) >= 0.90
+            else "hold",
+        },
         "observed_feedback_records": feedback_count,
         "rbac": {"implemented_roles": ["reviewer", "senior_reviewer", "queue_manager", "policy_owner", "release_manager", "auditor"], "default": "deny", "public_demo_mutations": "disabled"},
         "independent_labeling": {"minimum_reviewers": 2, "blind_until_minimum_labels": True, "disagreements_require_adjudication": True},
@@ -377,11 +708,16 @@ def launch_readiness() -> dict[str, object]:
         "promotion_service": {"implemented": True, "automatic_promotion": False, "required_role": "release_manager", "rollback_target": CURRENT_STRATEGY.version_id, "audit_log": "append-only adapter contract"},
         "data_access": {"authorized_batch_validator": True, "persisted_authorized_ads": authorized_ads, "truth_boundary": "No authorized internal ads, enforcement labels, or advertiser history are present in this snapshot."},
         "public_evidence": {
-            "real_ad_records": public_evidence["sources"][0]["records"],
+            "source_ads_represented_in_aggregates": public_evidence["sources"][0]["records"],
+            "row_level_ad_records": 0,
+            "evidence_scope": "derived_aggregate_only",
             "independent_annotators": public_evidence["sources"][0]["independent_annotators"],
             "label_scope": public_evidence["sources"][0]["label_scope"],
             "promotion_eligible": False,
-            "why": "External perception labels improve validation coverage but cannot replace platform policy-enforcement ground truth.",
+            "why": (
+                "Derived participant-perception aggregates add descriptive context, but no row-level ads or "
+                "source media are loaded and the evidence cannot replace platform enforcement ground truth."
+            ),
         },
     }
 
@@ -530,4 +866,38 @@ def operational_performance(sample_size: int = 40) -> dict[str, object]:
 
 
 def system_provenance() -> dict[str, object]:
-    return {"data_scopes": {"real_public": "FTC aggregate records and scrubbed CFPB complaint records used for research priors.", "external_independent_validation": "UW real-web-ad perception aggregates from independent research participants; never enforcement ground truth.", "authorized_public_ads": "Meta or TikTok commercial-content creatives only when an authorized token produced records.", "curated_benchmark": "Hypothetical labeled evaluation scenarios, isolated from real-data KPIs.", "hypothetical_simulation": "Editable strategy and business assumptions, never observed values.", "test_fixture": "Automated-test records only."}, "controls": ["CFPB actions are restricted to research-prior routing", "External opinion labels cannot satisfy internal enforcement-label gates", "Benchmark rows are not queried by real-public KPI endpoints", "Candidate strategy results are stored and displayed separately", "Precision, recall, and F1 remain empty without eligible reviewer labels", "LLM calls require both an API key and an explicit user action"], "deployment_mode": "public_read_only_snapshot" if settings.public_demo else "local_writable_mart"}
+    return {
+        "data_scopes": {
+            "real_public": (
+                "FTC aggregate records and scrubbed CFPB complaint records used for research priors."
+            ),
+            "external_independent_validation": (
+                "UW real-web-ad perception aggregates under an analyst-authored category mapping; "
+                "informative only and never enforcement ground truth."
+            ),
+            "authorized_public_ads": (
+                "Meta creatives may enter the product mart after authorized retrieval. TikTok raw-page "
+                "connector output is not yet normalized into product evidence."
+            ),
+            "curated_benchmark": (
+                "Hypothetical labeled evaluation scenarios, isolated from real-data KPIs."
+            ),
+            "hypothetical_simulation": (
+                "Editable strategy and business assumptions, never observed values."
+            ),
+            "test_fixture": "Automated-test records only.",
+        },
+        "controls": [
+            "CFPB actions are restricted to research-prior routing",
+            "External opinion labels cannot satisfy internal enforcement-label gates",
+            "Benchmark rows are not queried by real-public KPI endpoints",
+            "Candidate strategy results are stored and displayed separately",
+            "Precision, recall, and F1 remain empty without eligible reviewer labels",
+            (
+                "Optional model calls require explicit server enablement, a configured provider key, "
+                "an operator-triggered local request, and are disabled in public-demo mode"
+            ),
+            "Optional model batches are capped, rate-budgeted in process, and time-bounded",
+        ],
+        "deployment_mode": "public_read_only_snapshot" if settings.public_demo else "local_writable_mart",
+    }

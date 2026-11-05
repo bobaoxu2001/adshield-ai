@@ -3,6 +3,7 @@ name = "adshield-ai"
 version = "1.0.0"
 requires-python = ">=3.11"
 dependencies = [
+  "certifi==2026.7.22",
   "duckdb==1.5.4",
   "fastapi==0.139.0",
   "pydantic==2.13.4",

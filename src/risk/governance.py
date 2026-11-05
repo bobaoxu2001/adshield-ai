@@ -168,13 +168,29 @@ class PromotionEvidence:
     reviewer_identity_coverage: float | None
     sla_compliance: float | None
     policy_owner_approved: bool = False
+    heldout_category_agreement: float | None = None
+    heldout_routing_agreement: float | None = None
 
 
 def promotion_readiness(evidence: PromotionEvidence) -> dict[str, object]:
     checks = [
-        ("category_agreement", evidence.category_agreement >= 0.90, evidence.category_agreement, ">= 90%", "Benchmark"),
-        ("routing_agreement", evidence.routing_agreement >= 0.90, evidence.routing_agreement, ">= 90%", "Benchmark"),
-        ("exception_routing_agreement", evidence.exception_routing_agreement >= 0.90, evidence.exception_routing_agreement, ">= 90%", "Benchmark"),
+        ("development_category_agreement", evidence.category_agreement >= 0.90, evidence.category_agreement, ">= 90%", "Development Regression"),
+        ("development_routing_agreement", evidence.routing_agreement >= 0.90, evidence.routing_agreement, ">= 90%", "Development Regression"),
+        ("development_exception_routing_agreement", evidence.exception_routing_agreement >= 0.90, evidence.exception_routing_agreement, ">= 90%", "Development Regression"),
+        (
+            "heldout_category_agreement",
+            evidence.heldout_category_agreement is not None and evidence.heldout_category_agreement >= 0.90,
+            evidence.heldout_category_agreement,
+            ">= 90%",
+            "Same-author Holdout Check",
+        ),
+        (
+            "heldout_routing_agreement",
+            evidence.heldout_routing_agreement is not None and evidence.heldout_routing_agreement >= 0.90,
+            evidence.heldout_routing_agreement,
+            ">= 90%",
+            "Same-author Holdout Check",
+        ),
         ("authorized_ad_records", evidence.authorized_ad_records >= 100, evidence.authorized_ad_records, ">= 100", "Data Governance"),
         ("independent_labels", evidence.independently_labeled_ads >= 100, evidence.independently_labeled_ads, ">= 100", "Review Operations"),
         ("label_agreement", evidence.independent_label_agreement is not None and evidence.independent_label_agreement >= 0.85, evidence.independent_label_agreement, ">= 85%", "Review Operations"),

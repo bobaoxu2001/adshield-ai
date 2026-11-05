@@ -43,5 +43,8 @@ jobs:
       - name: Check frontend formatting
         run: npm run format:check
 
+      - name: Run frontend regression tests
+        run: npm run test:frontend
+
       - name: Build frontend
         run: npm run build

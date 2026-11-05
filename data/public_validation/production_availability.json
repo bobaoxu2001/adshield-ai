@@ -25,7 +25,124 @@
       "runner": "GitHub Actions ubuntu-latest",
       "workflow_run": "https://github.com/bobaoxu2001/adshield-ai/actions/runs/29481824681",
       "commit_sha": "c641297d3937fa2e273daacaece207d44520254d"
+    },
+    {
+      "checked_at": "2026-08-31T02:52:17Z",
+      "target": "https://adshield-ai-seven.vercel.app",
+      "passed": false,
+      "measurement_valid": true,
+      "checks": [
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/health/live",
+          "http_status": 402,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/health/ready",
+          "http_status": 402,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/benchmark-lab",
+          "http_status": 402,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/public-evidence",
+          "http_status": 402,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        }
+      ],
+      "runner": "Local read-only verification",
+      "verification_note": "Vercel returned x-vercel-error: DEPLOYMENT_DISABLED before application code executed."
+    },
+    {
+      "checked_at": "2026-08-31T04:37:42.957238+00:00",
+      "target": "https://adshield-ai-seven.vercel.app",
+      "passed": false,
+      "measurement_valid": false,
+      "checks": [
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/health/live",
+          "http_status": null,
+          "latency_ms": 485.19,
+          "error": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:992)>"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/health/ready",
+          "http_status": null,
+          "latency_ms": 506.11,
+          "error": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:992)>"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/benchmark-lab",
+          "http_status": null,
+          "latency_ms": 465.12,
+          "error": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:992)>"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/public-evidence",
+          "http_status": null,
+          "latency_ms": 570.1,
+          "error": "URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:992)>"
+        }
+      ]
+    },
+    {
+      "checked_at": "2026-08-31T04:40:53.093642+00:00",
+      "target": "https://adshield-ai-seven.vercel.app",
+      "passed": false,
+      "measurement_valid": true,
+      "checks": [
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/health/live",
+          "http_status": 402,
+          "latency_ms": 713.3,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/health/ready",
+          "http_status": 402,
+          "latency_ms": 799.89,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/benchmark-lab",
+          "http_status": 402,
+          "latency_ms": 793.77,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        },
+        {
+          "url": "https://adshield-ai-seven.vercel.app/api/public-evidence",
+          "http_status": 402,
+          "latency_ms": 694.3,
+          "error": "HTTPError: HTTP Error 402: Payment Required"
+        }
+      ]
     }
   ],
+  "summary": {
+    "observation_count": 3,
+    "raw_observation_count": 4,
+    "valid_observation_count": 3,
+    "measurement_error_count": 1,
+    "observation_window": {
+      "started_at": "2026-07-16T07:59:37+00:00",
+      "ended_at": "2026-08-31T04:40:53.093642+00:00",
+      "days": 45.86
+    },
+    "last_successful_probe": "2026-07-16T07:59:37Z",
+    "latest_probe_result": {
+      "checked_at": "2026-08-31T04:40:53.093642+00:00",
+      "passed": false,
+      "target": "https://adshield-ai-seven.vercel.app"
+    },
+    "minimum_observations": 28,
+    "minimum_window_days": 28,
+    "sample_sufficient": false,
+    "reporting_eligible": false,
+    "observed_reachability_rate": null,
+    "status": "Insufficient monitoring history"
+  },
   "claim_boundary": "Public endpoint reachability; not reviewer decision SLA and not a contractual availability SLA."
 }

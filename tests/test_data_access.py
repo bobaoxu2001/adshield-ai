@@ -53,4 +53,5 @@ def test_candidate_homophones_and_upstream_modalities_keep_provenance() -> None:
     result = extract_multimodal_text_evidence("ordinary caption", ocr_text="保苯理财", asr_text="秒披贷款")
     assert result["modality_availability"] == {"creative_text": True, "ocr_text": True, "asr_text": True}
     assert {item["modality"] for item in result["evidence"]} >= {"ocr_text", "asr_text"}
+    assert "does not authenticate an upstream service" in result["provenance_note"]
     assert "raw-media understanding is not claimed" in result["provenance_note"]

@@ -6,7 +6,9 @@ AdShield separates three decisions that are often incorrectly collapsed:
 2. **Is there authorized evidence to evaluate production behavior?** Authorized-data and independent-label gates.
 3. **May a named operator change the enforced version?** RBAC promotion service.
 
-## Default-deny roles
+## Default-deny role contract
+
+The following permissions are implemented and tested as an in-memory domain contract. They are not a claim that the public demo has authenticated operators or a connected authorization adapter.
 
 | Role | Allowed operations |
 |---|---|
@@ -27,15 +29,16 @@ Reviewer identity is required. The local adapter accepts declared identity and r
 - Existing single-reviewer product feedback is never reclassified as independent ground truth.
 - Label agreement is unavailable until enough eligible assignments exist.
 
-## SLA measurement
+## SLA measurement contract
 
-The SLA service reads persisted assignment, due, and submission timestamps and reports open, overdue, due-within-15-minutes, and completed-on-time measures. Local request latency and illustrative reviewer capacity do not count as production SLA evidence.
+When connected to a durable assignment store, the SLA service can read assignment, due, and submission timestamps and report open, overdue, due-within-15-minutes, and completed-on-time measures. The current public snapshot has no such adapter or production reviewer-assignment history. Local request latency and illustrative reviewer capacity do not count as production SLA evidence.
 
 ## Promotion and rollback
 
 Promotion requires all of the following:
 
-- category, routing, and exception-routing agreement at or above 90%;
+- development-regression category, routing, and exception-routing agreement at or above 90%;
+- held-out category and routing agreement at or above 90%;
 - at least 100 authorized ad records and 100 independently labeled ads;
 - independent label agreement at or above 85%;
 - 100% reviewer identity coverage;
@@ -43,14 +46,14 @@ Promotion requires all of the following:
 - policy-owner approval;
 - a release manager and non-empty reason.
 
-A successful promotion records the previous active version. Rollback requires the release-manager role and a reason, restores that version, and appends an audit event. Historical decisions are never rewritten.
+In the tested in-memory domain contract, a successful promotion records the previous active version. Rollback requires the release-manager role and a reason, restores that version, and records an event for the process lifetime. A production claim requires a release adapter and durable append-only audit sink; historical decisions must never be rewritten.
 
 ## Current deployment truth
 
-The public Vercel deployment exposes readiness evidence but disables mutation. It contains zero authorized Meta ads, zero independent enforcement labels, no advertiser history, no production reviewer assignments, and no policy-owner approval. Candidate v2.1 passes the curated benchmark gate, while the overall production decision correctly remains **HOLD**.
+The configured public Vercel deployment is currently unavailable: the root and API returned HTTP 402 `DEPLOYMENT_DISABLED` on 2026-08-31. A Vercel `Ready` build record is not proof of public reachability. Even after that account/team restriction is cleared, the read-only snapshot contains zero authorized Meta ads, zero governance-approved enforcement labels, no advertiser history, no production reviewer assignments, and no policy-owner approval. Candidate v2.1 passes the curated benchmark gate, while the overall production decision correctly remains **HOLD**.
 
-The public demo now also loads aggregate external-validation evidence from the University of Washington CHI 2021 Ad Perceptions dataset: 500 real web ads, 1,025 reported annotators, and 5,104 rating observations. These labels describe participant opinions and remain `informative_only`; they do not satisfy authorized-ad, independent enforcement-label, label-agreement, identity, or reviewer-SLA promotion checks.
+The public demo also loads aggregate participant-perception evidence from the University of Washington CHI 2021 Ad Perceptions dataset: 500 real web ads, 1,025 reported annotators, and 5,104 rating observations. The AdShield category mapping is analyst-authored; the resulting descriptive alignment remains `informative_only` and does not satisfy authorized-ad, independent enforcement-label, label-agreement, identity, or reviewer-SLA promotion checks.
 
-An official TikTok Commercial Content API connector is implemented with the `research.adlib.basic` contract. It remains zero-record and fail-closed without an approved research token. No scraper or fallback record is substituted. A scheduled production monitor creates real external reachability observations in GitHub Actions; those observations remain separate from reviewer decision SLA.
+An official TikTok Commercial Content API raw-page connector is implemented with the `research.adlib.basic` contract. It remains zero-record and fail-closed without an approved research token, and it is not yet normalized into the product mart even when a token is present. No scraper or fallback record is substituted. The updated scheduled workflow is configured to restore, append, and save cumulative external liveness/readiness observations, but that remote behavior does not activate until these changes reach the default branch and a workflow run completes. Reachability remains withheld as "Insufficient monitoring history" until at least 28 valid observations span at least 28 days, and it always remains separate from reviewer decision SLA.
 
 The domain service and tests are implemented. A real production deployment must connect them to an identity provider, governed warehouse or transactional store, encrypted secrets, retention policy, and durable append-only audit sink.

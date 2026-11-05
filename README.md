@@ -2,17 +2,22 @@
 
 **One risky ad should be explainable in a single screen, and one policy change should never ship without evidence.** AdShield AI is a working, bilingual (English / 中文) **governed workflow prototype for commercial ads risk review**: real public harm data in, versioned detection strategies, an explainable review queue, human decisions, and a promotion gate that refuses to enforce what the evidence cannot support.
 
-### [▶ Open the live demo](https://adshield-ai-seven.vercel.app/) — read-only, no login, no API key
+### Public demo status — unavailable
 
-**A ninety-second system walkthrough:**
+The configured public URL is [adshield-ai-seven.vercel.app](https://adshield-ai-seven.vercel.app/), but the root and API currently return **HTTP 402 `DEPLOYMENT_DISABLED`** (verified 2026-08-31). Vercel reports the mapped artifact as built, so this is an account/team deployment restriction rather than proof that the application is healthy. Until the restriction is cleared and the root plus readiness API are re-verified, use the local interview demo and do not present this link as live.
 
-1. **Review Queue → open the top case.** A 16-step decision trace shows the exact matched evidence, score components, policy references, and strategy version — plus why this record can only be routed for analyst research and can never trigger an automated ad enforcement action.
-2. **Benchmark Lab.** The enforced v1 strategy scores 50% category / 66.7% routing / 30% exception routing against 60 curated bilingual scenarios; a shadow candidate remediated against those same scenarios reaches 93.3% / 100% / 100%. This is development-set regression coverage, not evidence of generalization to unseen ads.
-3. **Launch Readiness.** Despite that clean regression run, promotion is **HOLD**: no authorized ad records, no independent labels, no verified reviewer identity, no SLA history, no policy-owner approval. Passing an offline benchmark is not authority to enforce.
+**A five-minute role-specific walkthrough** ([full interview script](docs/INTERVIEW_WALKTHROUGH.md)):
+
+1. **Command Center.** Establish source scope, freshness, authorized-versus-proxy evidence, human authority, and the production **HOLD** before discussing scores.
+2. **Review Queue.** Open one existing CFPB-derived case and explain why its deterministic triage signal deserves analyst attention. The badge states whether the text is a public consumer narrative or a generated structured complaint summary.
+3. **Investigation Desk.** Move progressively through Source Evidence → Deterministic Signals → Policy Reference → Optional Model Assistance → Reviewer Decision → Audit Trace. Source records, derived signals, model suggestions, and human decisions never share the same authority; the existence of a complaint record does not verify its allegations.
+4. **Launch Readiness.** Close on **HOLD**: no authorized platform ads, governance-approved enforcement labels, organization-verified reviewer identity, mature monitoring history, or policy-owner approval. Passing an offline benchmark is not authority to enforce.
 
 **Why this problem matters:** ads risk teams are judged on decisions they must defend — to advertisers, regulators, and their own reviewers. The hard part is rarely the classifier; it is keeping decision authority, evidence, and iteration safety intact while operating at volume under incomplete information. This project is about that layer.
 
-**Built independently.** The demo includes 956 public CFPB complaint narratives, official FTC Consumer Sentinel 2024 aggregates, and an external ad-perception dataset covering 500 real web ads and 1,025 independent annotators (UW CHI 2021) — alongside 60 curated evaluation scenarios, 67 automated tests, CI, and a scheduled availability monitor. No model is trained on these sources; they supply vocabulary, priors, and external validation for a deterministic rule engine. No fabricated metrics: precision, recall, and F1 render as "Awaiting labels" until real reviewer labels exist.
+**Built independently.** The current tracked mart contains 956 CFPB-derived cases: **249 with public consumer narratives** and **707 represented by generated structured product/issue summaries**. Those counts are computed from the database at runtime. The demo also includes official FTC Consumer Sentinel 2024 aggregates and an aggregate descriptive comparison using 500 real web ads and 1,025 independent annotators (UW CHI 2021), alongside curated development and held-out scenario manifests, automated tests, CI, and an external reachability monitor. No model is trained on these sources; they supply vocabulary, descriptive source-context priors, workflow examples, and external participant-perception context for a deterministic rule engine. Precision, recall, and F1 remain withheld until governance-approved consensus or adjudicated authorized-ad labels exist.
+
+AdShield AI is **not** a production TikTok enforcement system, a legal conclusion engine, an autonomous agent, or evidence of model accuracy. It is a governed case-review prototype showing what evidence exists, what may be derived from it, what an optional model may suggest, and what only an authorized human may decide.
 
 **Target users:** risk strategy analysts, policy operations analysts, and bilingual (EN/ZH) ad reviewers.
 
@@ -24,7 +29,7 @@ The full operating loop the product demonstrates:
 
 [![CI](https://github.com/bobaoxu2001/adshield-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/bobaoxu2001/adshield-ai/actions/workflows/ci.yml) [![Production evidence monitor](https://github.com/bobaoxu2001/adshield-ai/actions/workflows/production-smoke.yml/badge.svg)](https://github.com/bobaoxu2001/adshield-ai/actions/workflows/production-smoke.yml)
 
-![AdShield AI command center](docs/screenshots/live-command-center.png)
+Historical screenshots are retained under `docs/screenshots/`, but are not presented here as current-state proof. The latest build must be verified against the live local data contract because provenance counts and readiness state can change after a mart rebuild.
 
 ## What makes it credible
 
@@ -35,9 +40,9 @@ The full operating loop the product demonstrates:
 - **Operational tradeoffs are visible.** Threshold sensitivity, reviewer capacity, routing volume, missed-risk exposure, false-positive scenarios, stage latency, throughput, and illustrative cost/revenue guardrails are displayed with their limitations.
 - **Failed gates produce an operating plan.** Benchmark gaps are attributed to taxonomy, routing, evidence, or exception handling with an accountable owner and next test; capacity passing never overrides a quality hold.
 - **Metric diagnosis ends in an analyst action.** A plain-language readout identifies whether descriptive movement is driven more by sample mix or within-segment rate before any threshold change is considered.
-- **Bounded Mandarin and modality adapters are demonstrated by automated tests.** Coverage includes literal terms, normalized pinyin, character splitting, four explicit homophone substitutions, off-platform signals, and provenance-tagged OCR/ASR text supplied by an authorized upstream service. Novel code words and raw-media understanding remain human-review boundaries.
-- **Reviewer operations have explicit controls.** Attributed feedback requires reviewer identity; the governance service enforces RBAC, two-person blind labeling, adjudication, assignment SLAs, and append-only promotion/rollback audit events.
-- **Public evidence is used at its real evidentiary level.** A pinned UW research source contributes aggregate evidence from 500 real web ads, 1,025 independent annotators, and 5,104 ratings. It expands external validation without being mislabeled as TikTok enforcement truth; a separate official TikTok Commercial Content API connector activates only with approved research access.
+- **Bounded Mandarin and modality adapters are demonstrated by automated tests.** Coverage includes literal terms, normalized pinyin, character splitting, four explicit homophone substitutions, off-platform signals, and provenance-tagged caller-supplied OCR/ASR text. The adapter does not authenticate an upstream service. Novel code words and raw-media understanding remain human-review boundaries.
+- **Reviewer operations have explicit controls and an explicit identity limit.** The domain contract requires two different declared reviewer IDs for consensus, sends disagreement to adjudication, and admits only consensus or adjudicated authorized-ad labels to evaluation. Self-declared local headers demonstrate the state machine but cannot prove two people and are not production authentication.
+- **Public evidence is used at its real evidentiary level.** A pinned UW research source contributes aggregate evidence from 500 real web ads, 1,025 independent annotators, and 5,104 ratings. It supplies external participant-perception context under an analyst-authored category mapping without being mislabeled as TikTok enforcement truth. A separate TikTok Commercial Content API raw-page connector is approval-gated and is not yet normalized into the product mart.
 
 ## Product surfaces
 
@@ -61,19 +66,41 @@ The full operating loop the product demonstrates:
 
 AdShield AI has no access to private platform systems, proprietary enforcement decisions, advertiser history, or internal labels. It now includes a strict authorized-batch validation contract, but the public snapshot still contains none of those records.
 
-- CFPB complaints are scrubbed public consumer narratives, not advertisements or verified violations. They can only produce research-prior routing, never ad approve/reject actions.
+- CFPB complaints are not advertisements, verified violations, or ad-level enforcement ground truth. The UI distinguishes source-provided **public consumer narratives** from generated **structured complaint summaries** built from product/issue fields. Both can only support descriptive risk priors, workflow examples, and analyst research routing—never ad approve/reject actions.
 - FTC data is aggregate reported consumer-harm evidence, not ad-level labels.
 - Meta Ad Library creative ingestion is optional and only runs with an authorized token. The public snapshot currently contains no Meta creatives and shows an explicit empty state.
-- The UW Ad Perceptions source contributes aggregate external-validation evidence from real web ads and independent participant opinions. It is not an enforcement-label source and cannot unlock production quality gates.
-- TikTok Commercial Content API ingestion is implemented against the official API, but remains an explicit zero-record state until approved `research.adlib.basic` access is configured.
+- The UW Ad Perceptions source contributes aggregate participant-perception evidence from real web ads. Its category mapping is analyst-authored, it is not an enforcement-label source, and it cannot unlock production quality gates.
+- TikTok Commercial Content API raw-page retrieval is implemented against the official API, but normalization and product-mart loading are not. The product therefore remains an explicit zero-TikTok-record state even if approved `research.adlib.basic` access is configured.
 - Curated benchmark scenarios are hypothetical and never enter real-public dashboard KPIs.
-- Precision, recall, F1, accuracy, false-positive rate, and false-negative rate remain unavailable without eligible labels.
+- Precision, recall, F1, accuracy, false-positive rate, and false-negative rate remain unavailable without governance-approved consensus or adjudicated authorized-ad labels. One ordinary or self-declared review is insufficient.
 - All financial and capacity values are labeled **“Illustrative scenario assumptions, not observed business values.”**
-- LLM evaluation is optional, reviewer-triggered, non-authoritative, and empty unless a real authorized call runs.
+- LLM evaluation is optional, server-disabled by default, non-authoritative, strictly bounded, and empty unless explicit server enablement, a configured provider key, and an operator-triggered local call are all present. It is disabled in the public demo even if a key exists.
 
 See [Data Scope and Truth Boundaries](docs/DATA_SCOPE_AND_TRUTH_BOUNDARIES.md).
 
-## Architecture
+## Interview Architecture
+
+```text
+Public / Proxy Evidence
+        ↓
+Deterministic Triage
+        ↓
+Case Investigation
+        ↓
+Policy Retrieval
+        ↓
+Optional LLM Assistance
+        ↓
+Human Review
+        ↓
+Governance Gate
+        ↓
+Evaluation / Promotion
+```
+
+The LLM is not the final decision-maker. Unknown or unmapped cases prefer an explicit no-match state and human policy review over a fabricated category-specific reference.
+
+## System architecture
 
 ```text
 FTC archive + CFPB API/mirror + optional authorized Meta API
@@ -96,18 +123,18 @@ FTC archive + CFPB API/mirror + optional authorized Meta API
  attributed feedback → independent labels → SLA monitor → controlled promotion / rollback
 ```
 
-The deployed demo uses a tracked, read-only DuckDB snapshot. Local runs persist attributed reviewer feedback separately from original decisions. The production-control domain service is implemented and tested; a real deployment still needs a governed identity provider, durable store, and authorized data. See [Product Architecture](docs/PRODUCT_ARCHITECTURE.md), [Strategy Lifecycle](docs/STRATEGY_LIFECYCLE.md), and [Production Governance](docs/PRODUCTION_GOVERNANCE.md).
+The configured deployment is designed to use a tracked, read-only DuckDB snapshot; its current HTTP 402 state is documented above and is not treated as a live demo. Local runs persist attributed reviewer feedback separately from original decisions. The production-control domain service is implemented and tested; a real deployment still needs a governed identity provider, durable store, authorized data, and restored public reachability. See [Product Architecture](docs/PRODUCT_ARCHITECTURE.md), [Strategy Lifecycle](docs/STRATEGY_LIFECYCLE.md), and [Production Governance](docs/PRODUCTION_GOVERNANCE.md).
 
 ## Real public data
 
 | Source | Permitted use | Current demo |
 |---|---|---|
 | [FTC Consumer Sentinel 2024](https://www.ftc.gov/reports/consumer-sentinel-network-data-book-2024) | Aggregate category and harm priors | Loaded |
-| [CFPB Consumer Complaint Database](https://www.consumerfinance.gov/data-research/consumer-complaints/) | Vocabulary, taxonomy input, research prioritization | 956 scrubbed narrative records |
-| [UW CHI 2021 Ad Perceptions](https://badads.cs.washington.edu/datasets.html) | Aggregate external validation from real web ads and independent opinions | 500 ads / 1,025 annotators / 5,104 ratings loaded |
+| [CFPB Consumer Complaint Database](https://www.consumerfinance.gov/data-research/consumer-complaints/) | Descriptive risk priors, workflow examples, taxonomy input, research prioritization | Current snapshot: 956 derived cases = 249 public narratives + 707 structured summaries; runtime counts come from the mart |
+| [UW CHI 2021 Ad Perceptions](https://badads.cs.washington.edu/datasets.html) | Descriptive aggregate participant-perception context under an analyst-authored category mapping | 500 ads / 1,025 annotators / 5,104 ratings loaded |
 | [Meta Ad Library API](https://www.facebook.com/ads/library/api/) | Authorized public ad creatives | Optional; explicit empty state without token |
-| [TikTok Commercial Content API](https://developers.tiktok.com/products/commercial-content-api/) | Approved public ad and advertiser metadata | Connector ready; approval token required |
-| Public ad-policy guidance (Google Ads, Meta Advertising Standards, TikTok, FTC) | Short source-linked policy summaries, mapped per risk category | 25 rules; each core category grounds in multiple platforms |
+| [TikTok Commercial Content API](https://developers.tiktok.com/products/commercial-content-api/) | Approved public ad and advertiser metadata | Approval-gated raw connector; no normalization/product-mart path; 0 product records |
+| Public ad-policy guidance (Google Ads, Meta Advertising Standards, TikTok, FTC) | Short source-linked policy summaries, mapped per risk category | 25 rules across four source families; publisher coverage varies by category |
 
 Raw retrievals are timestamped locally; normalized data and the writable mart are reproducible and Git-ignored. The deployment snapshot contains only the public fields required by the read-only product.
 
@@ -120,15 +147,15 @@ make install
 make ingest
 make transform
 make test
-npm run build
-make app
+make dev
 ```
 
-Open `http://127.0.0.1:8501`. Optional credentials belong only in a Git-ignored `.env`:
+Open `http://127.0.0.1:5173`. The deterministic interview demo does not require a model key. Optional credentials belong only in a Git-ignored `.env`:
 
 - `META_ACCESS_TOKEN` enables authorized Meta Ad Library ingestion.
-- `TIKTOK_RESEARCH_ACCESS_TOKEN` enables the official TikTok connector after research approval.
-- `OPENAI_API_KEY` enables an explicit, non-binding LLM comparison.
+- `TIKTOK_RESEARCH_ACCESS_TOKEN` enables approval-gated raw retrieval only; it does not automatically normalize records into the product mart.
+- `OPENAI_API_KEY` supplies a provider credential, but does not enable model calls by itself.
+- `ADSHIELD_LLM_ASSISTANCE_ENABLED=true` may enable the bounded, non-binding comparison only in a local environment controlled by the operator; public-demo mode still denies it.
 
 No credential is required for the deterministic public-data demo.
 
@@ -148,16 +175,17 @@ The repository contains 60 isolated curated scenarios: 15 English, 15 Mandarin, 
 
 The frozen v1 benchmark is 50% category, 66.7% routing, and 30% exception routing. Shadow v2.1, evaluated against the same labels, reaches 93.3%, 100%, and 100%.
 
-**These 60 scenarios are a development set, not a test set.** Candidate v2.1's category-precedence and routing rules were written while remediating these specific failures, so its agreement is *regression coverage over known defects* — not evidence that it generalizes to unseen ads. To measure that gap honestly, an 18-scenario **held-out set** authored *after* v2.1 was frozen (Benchmark Lab → Held-out generalization, `/api/holdout-benchmark`) shows v2.1 dropping from 93.3% / 100% to **50.0% / 72.2%** category / routing — still ahead of v1 (27.8% / 55.6%), but far below the tuned score. Launch Readiness correctly remains **HOLD** because the external labels are not authorized platform enforcement truth and organization-verified identity, reviewer SLA history, and policy approval are still absent.
+**These 60 scenarios are a development set, not a test set.** Candidate v2.1's category-precedence and routing rules were written while remediating these specific failures, so its agreement is *regression coverage over known defects* — not evidence that it generalizes to unseen ads. A second, same-author manifest was held out from that tuning pass; its scenario count is read dynamically from `/api/holdout-benchmark`. The current snapshot shows v2.1 dropping from 93.3% / 100% development agreement to **50.0% / 72.2%** held-out category / routing agreement. That demonstrates limited transfer across these authored surface forms, not production or externally validated generalization. Both held-out measures are hard promotion gates, so this known quality gap cannot be bypassed even if other controls are later supplied. Launch Readiness remains **HOLD** for that gap and because the project still lacks authorized platform enforcement truth, organization-verified identity, reviewer SLA history, mature availability history, and policy approval.
 
-The [UW ad-perception dataset](docs/EXTERNAL_VALIDATION_UW.md) is used at its real evidentiary level: the ads are image screenshots with no text, so the engine cannot score them; instead, category-level analysis shows independent human deception perception concentrates in exactly the health and deceptive-claim areas the taxonomy prioritizes — external corroboration of the risk ranking, not per-ad agreement.
+The [UW ad-perception dataset](docs/EXTERNAL_VALIDATION_UW.md) is used at its real evidentiary level: the ads are image screenshots with no text, so the engine cannot score them. Aggregate participant perceptions are compared with two AdShield categories through an analyst-authored mapping. The result is descriptive category-level alignment, not validation of a taxonomy ranking or per-ad agreement.
 
-Rule-vs-LLM comparison reports category, evidence, routing, unsupported-evidence heuristic, latency, failure, and cost availability. Without an authorized call, every LLM metric remains empty rather than fabricated.
+Rule-vs-LLM comparison reports category, evidence, routing, unsupported-evidence heuristic, latency, failure, and cost availability. Without an operator-triggered call under the server-side controls, every LLM metric remains empty rather than fabricated.
 
 See [Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md) and [Strategy Evaluation](docs/STRATEGY_EVALUATION.md).
 
 ## Documentation
 
+- [Five-minute interview walkthrough](docs/INTERVIEW_WALKTHROUGH.md)
 - [Product Architecture](docs/PRODUCT_ARCHITECTURE.md)
 - [Risk Taxonomy](docs/RISK_TAXONOMY.md)
 - [Policy Studio](docs/POLICY_STUDIO.md)
@@ -165,11 +193,11 @@ See [Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md) and [Strategy Evaluat
 - [Decision Trace](docs/DECISION_TRACE.md)
 - [Advertiser Integrity](docs/ADVERTISER_INTEGRITY.md)
 - [Risk Scoring Methodology](docs/RISK_SCORING_METHODOLOGY.md)
-- [Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md) — development set vs held-out generalization
+- [Benchmark Methodology](docs/BENCHMARK_METHODOLOGY.md) — tuned development set vs same-author held-out check
 - [Strategy Evaluation](docs/STRATEGY_EVALUATION.md)
 - [Metric Dictionary](docs/METRIC_DICTIONARY.md)
 - [Data Scope and Truth Boundaries](docs/DATA_SCOPE_AND_TRUTH_BOUNDARIES.md)
-- [External Validation (UW ad perceptions)](docs/EXTERNAL_VALIDATION_UW.md)
+- [External Evidence (UW ad perceptions)](docs/EXTERNAL_VALIDATION_UW.md)
 - [Public Evidence Register](docs/PUBLIC_EVIDENCE_REGISTER.md)
 - [Real Ads Enrichment (Meta connector)](docs/REAL_ADS_ENRICHMENT.md)
 - [Production Governance](docs/PRODUCTION_GOVERNANCE.md)

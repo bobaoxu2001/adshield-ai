@@ -77,7 +77,7 @@ prints the message plus a likely fix.
 make ingest && make transform && make app
 ```
 
-Then open the dashboard at <http://127.0.0.1:8501>, go to the **Command Center**, and confirm the
+Then open the dashboard at <http://127.0.0.1:5173>, go to the **Command Center**, and confirm the
 **Meta Ad Library** source now shows a non-zero record count (it shows *optional* / 0 without a token).
 
 ## How enrichment works when `META_ACCESS_TOKEN` is provided

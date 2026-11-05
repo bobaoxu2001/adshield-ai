@@ -17,6 +17,7 @@ class PolicyRule:
     source_name: str
     source_url: str
     last_checked: str
+    authority_scope: str
 
 
 @lru_cache(maxsize=8)
@@ -41,6 +42,7 @@ def _load_policy_rules_cached(policy_dir_str: str) -> tuple[PolicyRule, ...]:
             source_name=meta.get("source_name", "Public policy guidance"),
             source_url=meta.get("source_url", ""),
             last_checked=meta.get("last_checked", "unknown"),
+            authority_scope=meta.get("authority_scope", "official_policy_or_regulator_guidance"),
         ))
     return tuple(rules)
 
@@ -52,8 +54,19 @@ def load_policy_rules(policy_dir: Path | None = None) -> list[PolicyRule]:
 
 
 def retrieve_policy_rules(category: str, limit: int = 3) -> list[PolicyRule]:
+    """Return only rules mapped to the requested category.
+
+    An empty result is an intentional fail-closed state. Unknown or unmapped categories must
+    never silently inherit deceptive-claims rules because that would turn generic guidance into
+    a fabricated category-specific match.
+    """
     rules = load_policy_rules()
     matches = [rule for rule in rules if rule.category == category]
-    if not matches:
-        matches = [rule for rule in rules if rule.category == "Deceptive / Misleading Claims"]
     return matches[:limit]
+
+
+def general_policy_guidance(limit: int = 1) -> list[PolicyRule]:
+    """Return narrowly scoped general advertising guidance, never a category match."""
+    rules = load_policy_rules()
+    preferred = [rule for rule in rules if rule.rule_id == "FTC-TRUTH-001"]
+    return preferred[:limit]

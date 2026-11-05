@@ -1,4 +1,4 @@
-from src.risk.policy_retriever import load_policy_rules, retrieve_policy_rules
+from src.risk.policy_retriever import general_policy_guidance, load_policy_rules, retrieve_policy_rules
 
 
 def test_policy_knowledge_base_has_sources() -> None:
@@ -6,6 +6,28 @@ def test_policy_knowledge_base_has_sources() -> None:
     assert len(rules) >= 10
     assert all(rule.source_url.startswith("https://") for rule in rules)
     assert all(rule.last_checked != "unknown" for rule in rules)
+    assert all(
+        rule.authority_scope
+        in {
+            "official_policy_or_regulator_guidance",
+            "official_regulator_guidance",
+            "official_platform_policy",
+            "analyst_authored_heuristic",
+        }
+        for rule in rules
+    )
+
+
+def test_general_fallback_and_analyst_heuristic_have_truthful_source_semantics() -> None:
+    rules = {rule.rule_id: rule for rule in load_policy_rules()}
+    assert rules["FTC-TRUTH-001"].source_url == (
+        "https://www.ftc.gov/business-guidance/advertising-marketing"
+    )
+    assert "tiktok-ads-policy-ad-format-and-functionality" in rules["TT-LANDING-001"].source_url
+    mandarin = rules["AS-ZH-EVASION-001"]
+    assert mandarin.authority_scope == "analyst_authored_heuristic"
+    assert mandarin.source_name.startswith("AdShield analyst-authored")
+    assert "not a TikTok policy rule" in mandarin.summary
 
 
 def test_retrieval_returns_category_rule() -> None:
@@ -45,10 +67,12 @@ def test_retrieval_returns_source_linked_rules() -> None:
         assert rule.last_checked != "unknown"
 
 
-def test_unknown_category_falls_back_to_deceptive_rules() -> None:
+def test_unknown_category_returns_no_misleading_policy_fallback() -> None:
     rules = retrieve_policy_rules("Nonexistent Category")
-    assert rules
-    assert all(rule.category == "Deceptive / Misleading Claims" for rule in rules)
+    assert rules == []
+    guidance = general_policy_guidance()
+    assert guidance
+    assert guidance[0].rule_id == "FTC-TRUTH-001"
 
 
 def test_policy_corpus_file_io_is_cached() -> None:

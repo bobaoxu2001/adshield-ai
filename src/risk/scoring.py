@@ -23,6 +23,8 @@ class RiskDecision:
     evidence: list[dict[str, str]]
     policy_rationale: str
     matched_policy_rule_ids: list[str]
+    policy_selection_status: str
+    policy_selection_explanation: str
     recommended_action: str
     confidence: float
     business_impact_note: str
@@ -118,8 +120,8 @@ def score_case(
         for item in evidence
         if item.get("canonical_term") or item.get("term")
     })
-    finance_prior = 0.22 if source_key == "cfpb" else 0.08
-    score = min(0.98, 0.12 + finance_prior + semantic_evidence_count * 0.115)
+    source_scope_weight = 0.22 if source_key == "cfpb" else 0.08
+    score = min(0.98, 0.12 + source_scope_weight + semantic_evidence_count * 0.115)
     if strategy_profile == "v2.1" and category in {"Dangerous Products or Services", "Adult / Sexualized Content"}:
         score = min(0.98, score + 0.30)
     elif strategy_profile == "v2.1" and category in {"Financial Scam / High-Risk Financial Services", "Health / Weight Loss / Pharmaceuticals Risk"} and semantic_evidence_count >= 2:
@@ -153,7 +155,13 @@ def score_case(
         decision_scope = "ad_triage"
         impact_note = "Prioritizes likely consumer-harm ads while retaining human review for ambiguous or context-dependent signals."
     rules = retrieve_policy_rules(category)
-    rationale = rules[0].summary if rules else "No category-specific rule is available; escalate for policy review."
+    policy_selection_status = "category_specific_match" if rules else "no_category_specific_match"
+    policy_selection_explanation = (
+        f"Selected {len(rules)} public policy reference(s) mapped explicitly to {category}."
+        if rules
+        else "No category-specific policy reference selected. General guidance, if shown, is labelled non-category-specific."
+    )
+    rationale = rules[0].summary if rules else "No category-specific policy reference selected; escalate for policy review."
     return RiskDecision(
         case_id=case_id,
         language=detect_language(text),
@@ -163,6 +171,8 @@ def score_case(
         evidence=evidence,
         policy_rationale=rationale,
         matched_policy_rule_ids=[rule.rule_id for rule in rules],
+        policy_selection_status=policy_selection_status,
+        policy_selection_explanation=policy_selection_explanation,
         recommended_action=action,
         confidence=round(confidence, 3),
         business_impact_note=impact_note,

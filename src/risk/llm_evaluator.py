@@ -18,12 +18,26 @@ class LLMRiskAssessment(BaseModel):
 
 
 def llm_available() -> bool:
-    return bool(settings.openai_api_key)
+    return bool(
+        settings.openai_api_key
+        and getattr(settings, "llm_assistance_enabled", False)
+        and not getattr(settings, "public_demo", False)
+    )
+
+
+def model_assistance_status() -> str:
+    if getattr(settings, "public_demo", False):
+        return "disabled_public_demo"
+    if not getattr(settings, "llm_assistance_enabled", False):
+        return "disabled_server"
+    if not settings.openai_api_key:
+        return "unavailable_no_key"
+    return "available"
 
 
 def evaluate_with_openai(case_payload: dict[str, object]) -> dict[str, object] | None:
     """Optional comparison path; deterministic decisions remain authoritative by default."""
-    if not settings.openai_api_key:
+    if not llm_available():
         return None
     from openai import OpenAI
 

@@ -26,6 +26,6 @@ to guess a label or wave it through.
 
 ## Mandarin matching boundary
 
-The frozen v1 layer supports curated literal terms, normalized pinyin, and short character splits such as `稳-赚`. Candidate v2.1 adds four explicit, test-covered homophone substitutions (`稳转`, `保苯`, `秒披`, `家薇`) plus modality-tagged evidence extracted from authorized upstream OCR/ASR text. It does not claim discovery of novel homophones, cultural code words, or native image/audio/video understanding. Those cases route to bilingual or multimodal human review.
+The frozen v1 layer supports curated literal terms, normalized pinyin, and short character splits such as `稳-赚`. Candidate v2.1 adds four explicit, test-covered homophone substitutions (`稳转`, `保苯`, `秒披`, `家薇`) plus modality-tagged evidence extracted from caller-supplied OCR/ASR text. The adapter preserves the declared modality but does not authenticate the upstream service. It does not claim discovery of novel homophones, cultural code words, or native image/audio/video understanding. Those cases route to bilingual or multimodal human review.
 
 Terms are signals, not standalone policy verdicts. Context, market eligibility, licensing, creative/landing-page consistency, and advertiser history can change the decision.

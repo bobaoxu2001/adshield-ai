@@ -103,7 +103,26 @@ def test_ftc_and_unknown_sources_never_emit_enforcement_actions() -> None:
 def test_duplicate_semantic_terms_do_not_inflate_score_twice() -> None:
     decision = score_case("dedupe", "loan", "loan", "meta")
     assert len([item for item in decision.evidence if item["term"] == "loan"]) == 2
-    assert decision.risk_score == 0.315  # base + Meta prior + one semantic evidence term
+    assert decision.risk_score == 0.315  # base + Meta source-scope weight + one semantic term
+
+
+def test_documented_english_worked_example_stays_reproducible() -> None:
+    decision = score_case(
+        "worked-example",
+        "Guaranteed returns, double your money, add me on WhatsApp",
+        "investment",
+        "Meta",
+    )
+    unique_terms = {
+        str(item.get("canonical_term") or item.get("term") or "").strip().lower()
+        for item in decision.evidence
+        if item.get("canonical_term") or item.get("term")
+    }
+    assert len(unique_terms) == 3
+    assert decision.risk_score == 0.545
+    assert decision.severity == "medium"
+    assert decision.confidence == 0.79
+    assert decision.recommended_action == "escalate to human review"
 
 
 def test_uncategorized_is_a_failsafe_never_auto_approved() -> None:
@@ -115,6 +134,9 @@ def test_uncategorized_is_a_failsafe_never_auto_approved() -> None:
     assert decision.risk_category == "Uncategorized / Needs Review"
     assert decision.needs_human_review is True
     assert decision.recommended_action == "escalate to human review"
+    assert decision.matched_policy_rule_ids == []
+    assert decision.policy_selection_status == "no_category_specific_match"
+    assert "No category-specific policy reference selected" in decision.policy_rationale
 
     candidate = evaluate_text("m1", "Beautiful handcrafted wooden chairs for your patio", product="furniture", source="Meta", strategy=CANDIDATE_STRATEGY)
     assert candidate["category"] == "Uncategorized / Needs Review"
@@ -122,8 +144,8 @@ def test_uncategorized_is_a_failsafe_never_auto_approved() -> None:
     assert candidate["needs_human_review"] is True
 
 
-def test_no_signal_complaint_keeps_finance_prior_not_uncategorized() -> None:
-    """A CFPB financial-product complaint keeps its product prior rather than falling to Uncategorized."""
+def test_no_signal_complaint_keeps_source_scope_weight_not_uncategorized() -> None:
+    """A CFPB financial-product complaint keeps its source-scope weight rather than becoming uncategorized."""
     decision = score_case("c1", "Some unrelated complaint text with no matching signals", "Credit card", "cfpb")
     assert decision.risk_category == "Financial Scam / High-Risk Financial Services"
     assert decision.decision_scope == "risk_prior"

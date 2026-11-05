@@ -298,7 +298,7 @@
     }
   ],
   "taxonomy_alignment": {
-    "method": "The UW ads are image screenshots with no ad copy, so the deterministic text engine cannot score them. Instead, each content category with at least 15 ads is ranked by mean independent-annotator deception and clickbait share, and compared with the risk categories this project prioritizes.",
+    "method": "The UW ads are image screenshots with no ad copy, so the deterministic text engine cannot score them. Instead, each content category with at least 15 ads is ranked by mean independent-annotator deception and clickbait share, then compared through an analyst-authored mapping to two AdShield taxonomy categories. This is descriptive alignment, not validation of a taxonomy ranking.",
     "top_perceived_deception_categories": [
       "Listicle",
       "Health and Supplements",
@@ -315,7 +315,7 @@
       "Deceptive / Misleading Claims",
       "Health / Weight Loss / Pharmaceuticals Risk"
     ],
-    "readout": "Independent human perception concentrates in Health/Supplements and in advertorial, listicle, and native formats — the same areas the taxonomy prioritizes as health and deceptive-claim risk. Low-perceived-deception categories (journalism, apparel, B2B) are not prioritized. This corroborates the taxonomy's risk ranking at the category level; it is not per-ad enforcement agreement and confers no promotion eligibility."
+    "readout": "Under the analyst-authored mapping, categories with higher participant-perceived deception or clickbait include Health and Supplements and formats mapped to health or deceptive-claim risk. Journalism, apparel, and B2B have lower aggregate perception shares in this dataset. This is descriptive category-level alignment; it does not validate a taxonomy ranking, is not per-ad enforcement agreement, and confers no promotion eligibility."
   },
   "truth_boundary": "Independent participant opinions about real web ads; not platform enforcement decisions, policy-violation ground truth, TikTok ads, or production precision/recall evidence.",
   "redistribution_boundary": "Only derived aggregate statistics are tracked here. Ad images, participant comments, participant context, and row-level labels remain at the cited source.",

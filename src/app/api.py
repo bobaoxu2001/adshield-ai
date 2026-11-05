@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.app import repository
 from src.config import settings
+from src.risk.comparison import ModelCallBudgetExceeded
 from src.risk.data_access import AuthorizedDataBatch, validate_authorized_batch
 
 app = FastAPI(title="AdShield AI API", version="1.0.0")
@@ -15,6 +16,12 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http
 
 
 class FeedbackInput(BaseModel):
+    case_id: str
+    decision: str
+    notes: str = ""
+
+
+class AdjudicationInput(BaseModel):
     case_id: str
     decision: str
     notes: str = ""
@@ -40,17 +47,31 @@ class MultimodalTextInput(BaseModel):
     asr_text: str | None = None
 
 
-@app.get("/api/health")
-def health() -> dict[str, object]:
-    database = repository.database_health()
-    return {
-        "status": "ok",
-        "database_ready": database["ready"],
-        "missing_tables": database["missing_tables"],
+def _readiness_response(*, legacy_status: bool = False) -> JSONResponse:
+    payload = repository.readiness_health()
+    payload.update({
         "real_data_only": True,
         "deployment_mode": "public_read_only_snapshot" if settings.public_demo else "local_writable_mart",
         "feedback_writable": settings.feedback_writable,
-    }
+    })
+    if legacy_status:
+        payload["status"] = "ok" if payload["ready"] else "unhealthy"
+    return JSONResponse(payload, status_code=200 if payload["ready"] else 503)
+
+
+@app.get("/api/health/live")
+def health_live() -> dict[str, object]:
+    return repository.liveness_health()
+
+
+@app.get("/api/health/ready")
+def health_ready() -> JSONResponse:
+    return _readiness_response()
+
+
+@app.get("/api/health")
+def health() -> JSONResponse:
+    return _readiness_response(legacy_status=True)
 
 
 @app.get("/api/overview")
@@ -170,19 +191,25 @@ def get_system_provenance() -> dict[str, object]:
 
 
 @app.get("/api/llm-comparison")
-def get_llm_comparison(limit: int = Query(5, ge=1, le=20)) -> dict[str, object]:
+def get_llm_comparison(limit: int = Query(5, ge=1, le=5)) -> dict[str, object]:
     try:
         return repository.llm_comparison(limit, run_llm=False)
     except FileNotFoundError as exc:
         return {"status": "unavailable", "reason": str(exc), "llm_available": False, "sample_size": 0, "cases": []}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/llm-comparison/run")
-def run_llm_comparison(limit: int = Query(5, ge=1, le=20)) -> dict[str, object]:
+def run_llm_comparison(limit: int = Query(5, ge=1, le=5)) -> dict[str, object]:
     try:
         return repository.llm_comparison(limit, run_llm=True)
     except FileNotFoundError as exc:
         return {"status": "unavailable", "reason": str(exc), "llm_available": False, "sample_size": 0, "cases": []}
+    except ModelCallBudgetExceeded as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/feedback")
@@ -193,6 +220,28 @@ def post_feedback(
 ) -> dict[str, object]:
     try:
         return repository.save_feedback(payload.case_id, payload.decision, payload.notes, reviewer_id=x_reviewer_id, reviewer_role=x_reviewer_role)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@app.post("/api/feedback/adjudicate")
+def post_feedback_adjudication(
+    payload: AdjudicationInput,
+    x_adjudicator_id: str = Header(min_length=1),
+    x_adjudicator_role: str = Header(default="senior_reviewer"),
+) -> dict[str, object]:
+    try:
+        return repository.adjudicate_feedback(
+            payload.case_id,
+            payload.decision,
+            payload.notes,
+            adjudicator_id=x_adjudicator_id,
+            adjudicator_role=x_adjudicator_role,
+        )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:

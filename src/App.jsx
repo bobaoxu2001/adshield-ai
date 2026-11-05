@@ -36,8 +36,22 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import {
+  caseTextPresentation,
+  displayCount,
+  displayMoney,
+  displayPercent as pct,
+  displayProbe,
+  displayProbeResult,
+  displayScale100,
+  displayUnit,
+  heldoutScenarioCount,
+  modelAssistanceUnavailableMessage,
+  resolveCfpbCounts,
+  shouldApplyRequest,
+} from "./frontendLogic.js";
 
-const API = window.location.port === "5173" ? "http://127.0.0.1:8000/api" : "/api";
+const API = "/api";
 const COLORS = ["#c9454e", "#dc8b2a", "#218982", "#3476bc", "#7b8da4", "#b6c2cf"];
 const nav = [
   ["overview", "Command Center", House],
@@ -60,14 +74,6 @@ async function api(path, options) {
   if (!response.ok) throw new Error(await response.text());
   return response.json();
 }
-const fmt = new Intl.NumberFormat("en-US");
-const money = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 2,
-});
-const pct = (value) =>
-  `${(Number(value || 0) * 100).toFixed(Number(value || 0) > 0 && Number(value || 0) < 0.01 ? 1 : 0)}%`;
 const short = (value, length = 110) =>
   value?.length > length ? `${value.slice(0, length)}…` : value || "—";
 const legendLabel = (value) => short(String(value), 35);
@@ -159,10 +165,19 @@ function SourceStrip({ sources = [] }) {
                 <i className={source.status} />
                 {source.status === "optional"
                   ? "Optional enrichment"
-                  : `${fmt.format(source.records)} records`}
+                  : source.records == null
+                    ? "Record count unavailable"
+                    : `${displayCount(source.records)} records`}
               </small>
             </div>
             <span>{source.detail}</span>
+            {source.key === "cfpb" && (
+              <span className="source-evidence-split">
+                {displayCount(source.public_narrative_records, "Unavailable")} public narratives ·{" "}
+                {displayCount(source.structured_summary_records, "Unavailable")} structured
+                summaries
+              </span>
+            )}
           </div>
         ))}
       </div>
@@ -172,40 +187,89 @@ function SourceStrip({ sources = [] }) {
 function LifecycleStrip({ navigate }) {
   const strategies = useEndpoint("/strategies");
   const benchmark = useEndpoint("/benchmark-lab");
+  const holdout = useEndpoint("/holdout-benchmark");
   const readiness = useEndpoint("/launch-readiness");
-  if (
-    strategies.loading ||
-    benchmark.loading ||
-    readiness.loading ||
-    strategies.error ||
-    benchmark.error ||
-    readiness.error
-  )
-    return null;
   const active = strategies.data?.active_version;
   const candidate = strategies.data?.candidate_version;
   const gatePass = benchmark.data?.promotion_gate?.status === "eligible_for_review";
+  const holdoutCount = heldoutScenarioCount(holdout.data);
+  const benchmarkCount =
+    benchmark.data?.scenario_count ??
+    benchmark.data?.total_cases ??
+    benchmark.data?.cases_evaluated;
+  const endpointCopy = (state, available, ready, unavailableNote) => {
+    if (available) return ready;
+    if (state.loading) return ["Loading…", "Reading optional status", true];
+    return ["Unavailable", unavailableNote, true];
+  };
   const items = [
-    ["Enforced strategy", active?.version_id, "enforced", "strategy"],
-    ["Shadow candidate", candidate?.version_id, "non-authoritative", "strategy"],
-    ["Policy packs", candidate?.policy_pack_ids?.length, "demo configuration", "policy"],
     [
-      "Benchmark gate",
-      gatePass ? "ready for review" : "hold promotion",
-      `${benchmark.data?.promotion_gate?.blockers?.length || 0} quality blockers`,
+      "Enforced strategy",
+      ...endpointCopy(
+        strategies,
+        Boolean(active),
+        [active?.version_id, "enforced", false],
+        "Strategy status unavailable",
+      ),
+      "strategy",
+    ],
+    [
+      "Shadow candidate",
+      ...endpointCopy(
+        strategies,
+        Boolean(candidate),
+        [candidate?.version_id, "non-authoritative", false],
+        "Candidate status unavailable",
+      ),
+      "strategy",
+    ],
+    [
+      "Development regression",
+      ...endpointCopy(
+        benchmark,
+        Boolean(benchmark.data),
+        [
+          gatePass ? `PASS · ${pct(benchmark.data?.category_agreement)} category` : "HOLD",
+          `${displayCount(benchmarkCount, "Unavailable")} tuned development scenarios`,
+          false,
+        ],
+        "Development evidence unavailable",
+      ),
+      "benchmark",
+    ],
+    [
+      "Same-author held-out check",
+      ...endpointCopy(
+        holdout,
+        Boolean(holdout.data),
+        [
+          `LIMITED · ${pct(holdout.data?.holdout_set?.candidate_v2_1?.category_agreement)} category`,
+          `${pct(holdout.data?.holdout_set?.candidate_v2_1?.routing_agreement)} routing · ${displayCount(holdoutCount, "Unavailable")} curated scenarios`,
+          false,
+        ],
+        "Held-out evidence unavailable",
+      ),
       "benchmark",
     ],
     [
       "Production gate",
-      readiness.data?.status === "eligible_for_controlled_promotion" ? "ready" : "HOLD",
-      `${readiness.data?.blockers?.length || 0} launch blockers`,
+      ...endpointCopy(
+        readiness,
+        Boolean(readiness.data),
+        [
+          readiness.data?.status === "eligible_for_controlled_promotion" ? "ready" : "HOLD",
+          `${displayCount(readiness.data?.blockers?.length, "Unavailable")} launch blockers`,
+          false,
+        ],
+        "Launch status unavailable",
+      ),
       "readiness",
     ],
   ];
   return (
     <section className="lifecycle-strip" aria-label="Risk strategy lifecycle status">
-      {items.map(([label, value, note, page]) => (
-        <button key={label} onClick={() => navigate(page)}>
+      {items.map(([label, value, note, degraded, page]) => (
+        <button className={degraded ? "degraded" : ""} key={label} onClick={() => navigate(page)}>
           <span>{label}</span>
           <strong>{value}</strong>
           <small>{note}</small>
@@ -216,11 +280,22 @@ function LifecycleStrip({ navigate }) {
   );
 }
 function Kpis({ overview }) {
+  const cfpbCounts = resolveCfpbCounts(overview);
+  const authorizedAdRecords = overview.sources?.find((item) => item.key === "meta")?.records;
+  const caseScope = `${displayCount(cfpbCounts.total, "Unavailable")} CFPB-derived · ${displayCount(cfpbCounts.publicNarratives, "Unavailable")} public narrative · ${displayCount(cfpbCounts.structuredSummaries, "Unavailable")} structured summary`;
   const values = [
-    ["Case-level records", overview.case_level_records, "CFPB narratives + authorized ads"],
+    ["Case-level records", overview.case_level_records, caseScope],
     ["Cases analyzed", overview.cases_analyzed, "Deterministic workflow"],
     ["High-priority signals", overview.high_risk_cases, pct(overview.high_risk_rate)],
-    ["Analyst queue", overview.review_queue_size, "Human judgment retained"],
+    Number(authorizedAdRecords) > 0
+      ? ["Analyst queue", overview.review_queue_size, "Human judgment retained"]
+      : authorizedAdRecords === 0
+        ? [
+            "Research-prior backlog",
+            overview.review_queue_size,
+            "Complaint signals · no ad enforcement",
+          ]
+        : ["Analyst queue", overview.review_queue_size, "Authorized-ad count unavailable"],
     ["Capacity released", overview.estimated_minutes_saved, "Estimated minutes"],
   ];
   return (
@@ -228,13 +303,126 @@ function Kpis({ overview }) {
       {values.map(([label, value, note]) => (
         <div className="kpi" key={label}>
           <span>{label}</span>
-          <strong>{fmt.format(value || 0)}</strong>
+          <strong>{displayCount(value)}</strong>
           <small>{note}</small>
         </div>
       ))}
     </section>
   );
 }
+
+function OperatingBrief({ navigate }) {
+  const examples = [
+    {
+      label: "Contextual risk signal",
+      text: "加微了解私域投资机会",
+      outcome: "Escalate to human review",
+      detail: "加微 / 私域 indicate diversion context; they do not establish a violation.",
+      tone: "medium",
+    },
+    {
+      label: "Positive exception",
+      text: "科普：如何识别稳赚骗局",
+      outcome: "Allow in curated regression",
+      detail: "Educational context prevents a keyword-only false positive.",
+      tone: "approve",
+    },
+  ];
+  return (
+    <section className="surface operating-brief">
+      <div className="section-title">
+        Operator brief <span>Ambiguous risk → defensible action → controlled iteration</span>
+      </div>
+      <div className="operating-context">
+        <div>
+          <span>Problem</span>
+          <strong>Structure ambiguous commercial-ad risk without silent AI enforcement.</strong>
+        </div>
+        <div>
+          <span>Primary user</span>
+          <strong>Risk Strategy & Operations Analyst</strong>
+        </div>
+        <div>
+          <span>Workflow</span>
+          <strong>Discover → investigate → diagnose → shadow-test → govern</strong>
+        </div>
+      </div>
+      <div className="ambiguity-grid">
+        {examples.map((item) => (
+          <article key={item.text}>
+            <div>
+              <span>{item.label}</span>
+              <Pill tone="policy">curated · not observed ad</Pill>
+            </div>
+            <strong lang="zh">{item.text}</strong>
+            <p>{item.detail}</p>
+            <Pill tone={item.tone}>{item.outcome}</Pill>
+          </article>
+        ))}
+        <button onClick={() => navigate("queue")}>
+          Start governed case walkthrough <ArrowRight size={16} />
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function InterviewPath({ cases = [], casesError, navigate, onSelect }) {
+  const representativeCase = cases[0];
+  return (
+    <section className="surface interview-path" aria-label="Interview demo path">
+      <div className="section-title">
+        Interview path <span>Follow in order · one real existing case · 3–5 minutes</span>
+      </div>
+      <ol>
+        <li className="current">
+          <b>1</b>
+          <span>
+            Command Center
+            <small>Evidence scope and authority</small>
+          </span>
+        </li>
+        <li>
+          <button onClick={() => navigate("queue")}>
+            <b>2</b>
+            <span>
+              Review Queue
+              <small>Why analyst attention is needed</small>
+            </span>
+            <ArrowRight size={15} />
+          </button>
+        </li>
+        <li>
+          <button
+            disabled={!representativeCase}
+            onClick={() => representativeCase && onSelect(representativeCase.case_id)}
+          >
+            <b>3</b>
+            <span>
+              Investigation Desk
+              <small>
+                {representativeCase?.case_id ||
+                  (casesError ? "Case preview unavailable" : "Awaiting a scoped case")}
+              </small>
+            </span>
+            <ArrowRight size={15} />
+          </button>
+        </li>
+        <li>
+          <button onClick={() => navigate("readiness")}>
+            <b>4</b>
+            <span>
+              Launch Readiness
+              <small>Why promotion remains fail-closed</small>
+            </span>
+            <ArrowRight size={15} />
+          </button>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
 function RiskTable({ cases = [], onSelect, compact = false }) {
   if (!cases.length)
     return (
@@ -249,9 +437,10 @@ function RiskTable({ cases = [], onSelect, compact = false }) {
         <thead>
           <tr>
             <th>Scope</th>
+            <th>Evidence</th>
             <th>Case</th>
             <th>Risk category</th>
-            <th>Priority</th>
+            <th>Triage</th>
             {!compact && <th>Routing</th>}
             <th>
               <span className="sr-only">Open</span>
@@ -259,31 +448,49 @@ function RiskTable({ cases = [], onSelect, compact = false }) {
           </tr>
         </thead>
         <tbody>
-          {cases.map((item) => (
-            <tr key={item.case_id}>
-              <td>
-                <Pill tone={item.source.toLowerCase()}>{item.source}</Pill>
-              </td>
-              <td>
-                <strong>{item.case_id}</strong>
-                <span>{short(item.case_text, compact ? 60 : 100)}</span>
-              </td>
-              <td>{item.risk_category}</td>
-              <td>
-                <Pill tone={item.severity}>{item.severity}</Pill>
-              </td>
-              {!compact && <td>{item.recommended_action}</td>}
-              <td>
-                <button
-                  className="row-open"
-                  aria-label={`Investigate ${item.case_id}`}
-                  onClick={() => onSelect(item.case_id)}
-                >
-                  <ArrowRight size={16} />
-                </button>
-              </td>
-            </tr>
-          ))}
+          {cases.map((item) => {
+            const textMeta = caseTextPresentation(item);
+            const sourceText = item.public_narrative ?? item.structured_summary ?? item.case_text;
+            return (
+              <tr key={item.case_id}>
+                <td>
+                  <Pill tone={item.source?.toLowerCase() || "neutral"}>{item.source || "—"}</Pill>
+                </td>
+                <td className="evidence-kind">
+                  <Pill tone={textMeta.tone}>{textMeta.badge}</Pill>
+                  {!compact && (
+                    <small>
+                      {textMeta.heading} · {textMeta.availability}
+                    </small>
+                  )}
+                </td>
+                <td>
+                  <strong>{item.case_id}</strong>
+                  <span>{short(sourceText, compact ? 60 : 100)}</span>
+                </td>
+                <td>{item.risk_category || "—"}</td>
+                <td className="triage-cell">
+                  <Pill tone={item.severity}>{item.severity || "—"}</Pill>
+                  {!compact && (
+                    <>
+                      <small>{displayScale100(item.risk_score)} priority score</small>
+                      <small>{displayScale100(item.confidence)} rule confidence</small>
+                    </>
+                  )}
+                </td>
+                {!compact && <td>{item.recommended_action || "—"}</td>}
+                <td>
+                  <button
+                    className="row-open"
+                    aria-label={`Investigate ${item.case_id}`}
+                    onClick={() => onSelect(item.case_id)}
+                  >
+                    <ArrowRight size={16} />
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -291,6 +498,7 @@ function RiskTable({ cases = [], onSelect, compact = false }) {
 }
 
 function TraceValue({ step }) {
+  if (step.value == null) return <p className="trace-empty">Unavailable in this scope</p>;
   if (Array.isArray(step.value)) {
     if (!step.value.length) return <p className="trace-empty">None recorded in this scope</p>;
     if (step.component === "Positive exceptions")
@@ -325,12 +533,148 @@ function TraceValue({ step }) {
         {Object.entries(step.value).map(([key, value]) => (
           <div key={key}>
             <dt>{key.replaceAll("_", " ")}</dt>
-            <dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd>
+            <dd>
+              {value == null
+                ? "Unavailable"
+                : typeof value === "object"
+                  ? JSON.stringify(value)
+                  : String(value)}
+            </dd>
           </div>
         ))}
       </dl>
     );
   return <p>{String(step.value)}</p>;
+}
+
+function PolicyReferenceList({ items = [] }) {
+  if (!items.length) return null;
+  return (
+    <div className="policy-reference-list">
+      {items.map((item) => (
+        <article key={item.rule_id || item.source_url || item.title}>
+          {item.authority_scope === "analyst_authored_heuristic" && (
+            <Pill tone="neutral">ANALYST HEURISTIC · NOT PLATFORM POLICY</Pill>
+          )}
+          <strong>{item.title || item.rule_id || "Policy reference"}</strong>
+          <span>
+            {item.source_name || "Source unavailable"} · checked{" "}
+            {item.last_checked || "Unavailable"}
+          </span>
+          {item.summary && <p>{item.summary}</p>}
+          {item.source_url && (
+            <a href={item.source_url} target="_blank" rel="noreferrer">
+              {item.authority_scope === "analyst_authored_heuristic"
+                ? "Open contextual policy index"
+                : "Open official source"}
+            </a>
+          )}
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function TraceStepList({ steps = [] }) {
+  if (!steps.length)
+    return (
+      <Empty
+        title="No evidence recorded for this layer"
+        detail="The interface does not infer a missing trace step."
+      />
+    );
+  return (
+    <div className="trace-list">
+      {steps.map((step) => (
+        <div key={`${step.step}-${step.component}`}>
+          <b>{step.step}</b>
+          <div>
+            <strong>{step.component}</strong>
+            <TraceValue step={step} />
+            <small>
+              {step.why} {step.effect}
+            </small>
+          </div>
+          <Pill tone="policy">{step.version || "version unavailable"}</Pill>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function InvestigationLayer({ title, badge, tone, description, initialOpen = false, children }) {
+  const [expanded, setExpanded] = useState(initialOpen);
+  return (
+    <details
+      className="investigation-layer"
+      open={expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <summary>
+        <span>
+          <Pill tone={tone}>{badge}</Pill>
+          <strong>{title}</strong>
+          <small>{description}</small>
+        </span>
+        <b aria-hidden="true">{expanded ? "−" : "+"}</b>
+      </summary>
+      <div className="investigation-layer-body">{children}</div>
+    </details>
+  );
+}
+
+function ShadowComparison({ detail }) {
+  const shadow = detail.shadow_evaluation;
+  if (!shadow)
+    return (
+      <Empty
+        title="Shadow comparison unavailable"
+        detail="The authoritative result remains visible; no candidate output is inferred."
+      />
+    );
+  const candidateSteps = shadow.candidate?.steps || [];
+  const candidateAction = candidateSteps.find((step) => step.component === "Recommendation")?.value;
+  const candidateScore = candidateSteps.find((step) => step.component === "Score components")?.value
+    ?.candidate;
+  const exceptionCount = candidateSteps.find((step) => step.component === "Positive exceptions")
+    ?.value?.length;
+  return (
+    <div className="shadow-comparison">
+      <div className="section-title">
+        Shadow comparison <span>Candidate never overrides authoritative output</span>
+      </div>
+      <div className="compare-cards">
+        <div>
+          <span>Authoritative v1</span>
+          <strong>{shadow.authoritative_action || "Unavailable"}</strong>
+          <small>score {detail.risk_score ?? "—"}</small>
+        </div>
+        <div>
+          <span>Candidate v2</span>
+          <strong>{candidateAction || "Unavailable"}</strong>
+          <small>
+            score {candidateScore ?? "—"} · {displayCount(exceptionCount)} exception matches
+          </small>
+        </div>
+      </div>
+      <p className="shadow-state">
+        <Pill
+          tone={
+            candidateAction && candidateAction === shadow.authoritative_action
+              ? "approve"
+              : "medium"
+          }
+        >
+          {candidateAction == null
+            ? "comparison unavailable"
+            : candidateAction === shadow.authoritative_action
+              ? "same route"
+              : "routing disagreement"}
+        </Pill>{" "}
+        Score and exception changes remain inspectable even when routing is unchanged.
+      </p>
+    </div>
+  );
 }
 
 function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
@@ -371,7 +715,7 @@ function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
       if (event.key !== "Tab" || !drawerRef.current) return;
       const focusable = [
         ...drawerRef.current.querySelectorAll(
-          "button, a, textarea, input, select, [tabindex]:not([tabindex='-1'])",
+          "button, a, summary, textarea, input, select, [tabindex]:not([tabindex='-1'])",
         ),
       ].filter((node) => !node.disabled);
       if (!focusable.length) return;
@@ -413,6 +757,19 @@ function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
       setError(e.message);
     }
   };
+  const traceSteps = detail?.decision_trace?.steps || [];
+  const traceFor = (...components) =>
+    traceSteps.filter((step) => components.includes(step.component));
+  const textMeta = detail ? caseTextPresentation(detail) : null;
+  const sourceText = detail
+    ? (detail.public_narrative ?? detail.structured_summary ?? detail.case_text)
+    : null;
+  const governance = detail?.review_governance || {};
+  const governanceState = governance.state || "UNAVAILABLE";
+  const reviewCount = governance.submitted_review_count ?? governance.count;
+  const policySelection = detail?.policy_selection;
+  const categoryPolicySteps =
+    policySelection?.status === "no_category_specific_match" ? [] : traceFor("Policy references");
   return (
     <div
       className="drawer-backdrop"
@@ -452,12 +809,15 @@ function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
           <>
             <div className="case-hero">
               <div>
-                <Pill tone={detail.source.toLowerCase()}>{detail.source}</Pill>
+                <Pill tone={detail.source?.toLowerCase() || "neutral"}>{detail.source || "—"}</Pill>
                 <Pill tone={detail.severity}>{detail.severity}</Pill>
+                <Pill tone={textMeta.tone}>{textMeta.badge}</Pill>
               </div>
               <div className="score">
                 <span>Priority score</span>
-                <strong>{Math.round(detail.risk_score * 100)}</strong>
+                <strong>
+                  {detail.risk_score == null ? "—" : Math.round(detail.risk_score * 100)}
+                </strong>
                 <small>/ 100</small>
               </div>
             </div>
@@ -469,171 +829,233 @@ function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
             <section className="drawer-summary" aria-label="Operator decision summary">
               <div>
                 <span>Risk category</span>
-                <strong>{detail.risk_category}</strong>
+                <strong>{detail.risk_category || "Unavailable"}</strong>
               </div>
               <div>
                 <span>Authoritative route</span>
-                <strong>{detail.recommended_action}</strong>
+                <strong>{detail.recommended_action || "Unavailable"}</strong>
               </div>
               <div>
                 <span>Review ownership</span>
                 <strong>
-                  {detail.needs_human_review ? "Human decision required" : "Automation eligible"}
+                  {detail.needs_human_review
+                    ? "Human decision required"
+                    : "No automatic enforcement authority"}
                 </strong>
               </div>
               <div>
                 <span>Detected language</span>
-                <strong>{detail.language}</strong>
+                <strong>{detail.language || "Unavailable"}</strong>
               </div>
             </section>
-            <section className="drawer-section">
-              <h3>Source record</h3>
-              <p className="case-copy">{detail.case_text}</p>
-              <p className="microcopy">
-                Priority score is not a calibrated probability of violation.
-              </p>
-            </section>
-            <section className="drawer-section">
-              <div className="section-title">
-                Decision trace <span>{detail.decision_trace.evaluated_strategy}</span>
-              </div>
-              <div className="trace-list">
-                {detail.decision_trace.steps.map((step) => (
-                  <div key={step.step}>
-                    <b>{step.step}</b>
-                    <div>
-                      <strong>{step.component}</strong>
-                      <TraceValue step={step} />
-                      <small>
-                        {step.why} {step.effect}
-                      </small>
-                    </div>
-                    <Pill tone="policy">{step.version}</Pill>
-                  </div>
-                ))}
-              </div>
-            </section>
-            <section className="drawer-section">
-              <div className="section-title">
-                Shadow comparison <span>Candidate never overrides authoritative output</span>
-              </div>
-              {(() => {
-                const candidateAction = detail.shadow_evaluation.candidate.steps.find(
-                  (step) => step.component === "Recommendation",
-                )?.value;
-                const candidateScore = detail.shadow_evaluation.candidate.steps.find(
-                  (step) => step.component === "Score components",
-                )?.value?.candidate;
-                const exceptionCount =
-                  detail.shadow_evaluation.candidate.steps.find(
-                    (step) => step.component === "Positive exceptions",
-                  )?.value?.length || 0;
-                return (
-                  <>
-                    <div className="compare-cards">
-                      <div>
-                        <span>Authoritative v1</span>
-                        <strong>{detail.shadow_evaluation.authoritative_action}</strong>
-                        <small>score {detail.risk_score}</small>
-                      </div>
-                      <div>
-                        <span>Candidate v2</span>
-                        <strong>{candidateAction}</strong>
-                        <small>
-                          score {candidateScore} · {exceptionCount} exception match
-                          {exceptionCount === 1 ? "" : "es"}
-                        </small>
-                      </div>
-                    </div>
-                    <p className="shadow-state">
-                      <Pill
-                        tone={
-                          candidateAction === detail.shadow_evaluation.authoritative_action
-                            ? "approve"
-                            : "medium"
-                        }
-                      >
-                        {candidateAction === detail.shadow_evaluation.authoritative_action
-                          ? "same route"
-                          : "routing disagreement"}
-                      </Pill>{" "}
-                      Score and exception changes remain inspectable even when routing is unchanged.
-                    </p>
-                  </>
-                );
-              })()}
-            </section>
-            <section className="drawer-section">
-              <h3>Human reviewer feedback</h3>
-              {!feedbackWritable && (
+            <section className="investigation-layers" aria-label="Investigation evidence layers">
+              <InvestigationLayer
+                key={`${caseId}-source`}
+                title="Source Evidence"
+                badge="SOURCE RECORD"
+                tone="approve"
+                description="What the source record contains; embedded claims remain unverified"
+                initialOpen
+              >
+                <div className="source-evidence-heading">
+                  <Pill tone={textMeta.tone}>{textMeta.badge}</Pill>
+                  <h3>{textMeta.heading}</h3>
+                </div>
+                <p className="case-copy">{sourceText || "Source text unavailable"}</p>
+                <p className="provenance-copy">{textMeta.provenance}</p>
                 <Boundary>
-                  Public demo is read-only. Local decisions require a declared reviewer identity;
-                  production must supply it from an identity provider.
+                  Evidence boundary: the record and its provenance are observed. Allegations, legal
+                  claims, and commercial claims inside the text are not thereby verified.
                 </Boundary>
-              )}
-              <label className="reviewer-identity">
-                Reviewer identity
-                <input
-                  aria-label="Reviewer identity"
+              </InvestigationLayer>
+
+              <InvestigationLayer
+                key={`${caseId}-signals`}
+                title="Deterministic Signals"
+                badge="DERIVED SIGNAL"
+                tone="policy"
+                description="Inspectable rules and non-probabilistic triage"
+              >
+                <Boundary tone="amber">
+                  Priority score is a triage signal, not a calibrated probability of violation.
+                </Boundary>
+                <TraceStepList
+                  steps={traceFor(
+                    "Normalized text",
+                    "Language",
+                    "Negative signals",
+                    "Positive exceptions",
+                    "Landing-page signals",
+                    "Advertiser-level signals",
+                    "Source prior",
+                    "Category determination",
+                    "Score components",
+                    "Confidence components",
+                    "Strategy",
+                    "Recommendation",
+                  )}
+                />
+                <ShadowComparison detail={detail} />
+              </InvestigationLayer>
+
+              <InvestigationLayer
+                key={`${caseId}-policy`}
+                title="Policy Reference"
+                badge="REFERENCE · NOT VERDICT"
+                tone="policy"
+                description="Selected references, never a fabricated fallback"
+              >
+                {policySelection?.status === "no_category_specific_match" ? (
+                  <Boundary tone="amber">
+                    No category-specific policy reference selected. {policySelection.explanation}
+                  </Boundary>
+                ) : policySelection?.explanation ? (
+                  <Boundary>{policySelection.explanation}</Boundary>
+                ) : null}
+                <TraceStepList steps={categoryPolicySteps} />
+                <PolicyReferenceList items={detail.policies} />
+                {(detail.general_policy_guidance || []).length > 0 && (
+                  <div className="general-guidance">
+                    <Pill tone="neutral">GENERAL GUIDANCE · NOT CATEGORY-SPECIFIC</Pill>
+                    <PolicyReferenceList items={detail.general_policy_guidance} />
+                  </div>
+                )}
+              </InvestigationLayer>
+
+              <InvestigationLayer
+                key={`${caseId}-model`}
+                title="Optional Model Assistance"
+                badge="MODEL SUGGESTION"
+                tone="medium"
+                description="Non-binding and absent unless explicitly run"
+              >
+                <Boundary>
+                  Model assistance cannot change the authoritative deterministic route or authorize
+                  enforcement.
+                </Boundary>
+                <TraceStepList steps={traceFor("Optional LLM")} />
+              </InvestigationLayer>
+
+              <InvestigationLayer
+                key={`${caseId}-reviewer`}
+                title="Reviewer Decision"
+                badge="HUMAN DECISION"
+                tone="approve"
+                description="Declared reviewer IDs, consensus, and adjudication"
+              >
+                <div className="governance-summary">
+                  <div>
+                    <span>Review state</span>
+                    <strong>{governanceState.replaceAll("_", " ")}</strong>
+                  </div>
+                  <div>
+                    <span>Submitted reviews</span>
+                    <strong>{displayCount(reviewCount)}</strong>
+                  </div>
+                  <div>
+                    <span>Governance decision</span>
+                    <strong>{governance.decision || "No approved decision"}</strong>
+                  </div>
+                </div>
+                <Boundary tone={governance.metrics_eligible ? "blue" : "amber"}>
+                  {governance.metrics_eligible
+                    ? "Governance-approved authorized-ad labels may enter evaluation."
+                    : "Performance metrics withheld — insufficient governance-approved ground truth."}
+                </Boundary>
+                {!feedbackWritable && (
+                  <Boundary>
+                    Public demo is read-only. Reviewer identities and private notes are not exposed.
+                  </Boundary>
+                )}
+                <p className="microcopy">
+                  One attributed input is not consensus and cannot unlock precision, recall, or F1.
+                  Local reviewer IDs are self-declared and cannot prove two different people;
+                  production remains blocked until identities come from deployment-owned
+                  authentication.
+                </p>
+                <label className="reviewer-identity">
+                  Reviewer identity
+                  <input
+                    aria-label="Reviewer identity"
+                    disabled={!feedbackWritable}
+                    placeholder="Local reviewer ID"
+                    value={reviewerId}
+                    onChange={(event) => {
+                      setReviewerId(event.target.value);
+                      setSaved(false);
+                    }}
+                  />
+                </label>
+                <div className="decision-grid" role="radiogroup" aria-label="Reviewer decision">
+                  {(detail.decision_scope === "risk_prior"
+                    ? [
+                        "relevant prior",
+                        "not relevant",
+                        "needs specialist review",
+                        "wrong category",
+                      ]
+                    : [
+                        "approve",
+                        "reject",
+                        "escalate",
+                        "wrong category",
+                        "false positive",
+                        "false negative",
+                      ]
+                  ).map((value) => (
+                    <button
+                      disabled={!feedbackWritable}
+                      role="radio"
+                      aria-checked={decision === value}
+                      aria-pressed={decision === value}
+                      className={decision === value ? "selected" : ""}
+                      onClick={() => {
+                        setDecision(value);
+                        setSaved(false);
+                      }}
+                      key={value}
+                    >
+                      {value}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  aria-label="Reviewer note"
                   disabled={!feedbackWritable}
-                  placeholder="Local reviewer ID"
-                  value={reviewerId}
+                  placeholder="Private local review note (optional)"
+                  value={notes}
                   onChange={(event) => {
-                    setReviewerId(event.target.value);
+                    setNotes(event.target.value);
                     setSaved(false);
                   }}
                 />
-              </label>
-              <div className="decision-grid" role="radiogroup" aria-label="Reviewer decision">
-                {(detail.decision_scope === "risk_prior"
-                  ? ["relevant prior", "not relevant", "needs specialist review", "wrong category"]
-                  : [
-                      "approve",
-                      "reject",
-                      "escalate",
-                      "wrong category",
-                      "false positive",
-                      "false negative",
-                    ]
-                ).map((value) => (
-                  <button
-                    disabled={!feedbackWritable}
-                    role="radio"
-                    aria-checked={decision === value}
-                    aria-pressed={decision === value}
-                    className={decision === value ? "selected" : ""}
-                    onClick={() => {
-                      setDecision(value);
-                      setSaved(false);
-                    }}
-                    key={value}
-                  >
-                    {value}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                aria-label="Reviewer note"
-                disabled={!feedbackWritable}
-                placeholder="Review note (optional)"
-                value={notes}
-                onChange={(event) => {
-                  setNotes(event.target.value);
-                  setSaved(false);
-                }}
-              />
-              <button
-                disabled={!feedbackWritable || !reviewerId.trim()}
-                className="primary"
-                onClick={submit}
+                <button
+                  disabled={!feedbackWritable || !reviewerId.trim()}
+                  className="primary"
+                  onClick={submit}
+                >
+                  {saved
+                    ? "Reviewer input saved"
+                    : feedbackWritable
+                      ? "Save one attributed reviewer input"
+                      : "Read-only public demo"}
+                </button>
+                {error && <p className="error-text">{error}</p>}
+              </InvestigationLayer>
+
+              <InvestigationLayer
+                key={`${caseId}-audit`}
+                title="Audit Trace"
+                badge="AUDIT TRACE"
+                tone="neutral"
+                description={`Full ${displayCount(traceSteps.length)}-step lineage available on demand`}
               >
-                {saved
-                  ? "Decision saved"
-                  : feedbackWritable
-                    ? "Save attributed decision"
-                    : "Read-only public demo"}
-              </button>
-              {error && <p className="error-text">{error}</p>}
+                <div className="section-title">
+                  Full decision lineage
+                  <span>{detail.decision_trace?.evaluated_strategy || "Strategy unavailable"}</span>
+                </div>
+                <TraceStepList steps={traceSteps} />
+              </InvestigationLayer>
             </section>
           </>
         )}
@@ -642,7 +1064,13 @@ function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
   );
 }
 
-function Overview({ overview, metrics, cases, onSelect, navigate }) {
+function Overview({ overview, metrics, cases, metricsState, casesState, onSelect, navigate }) {
+  const cfpbCounts = resolveCfpbCounts(overview);
+  const authorizedAdRecords = overview.sources?.find((item) => item.key === "meta")?.records;
+  const authorizedScope =
+    authorizedAdRecords == null
+      ? "Authorized platform-ad count unavailable"
+      : `${displayCount(authorizedAdRecords)} authorized platform ads`;
   return (
     <>
       <PageHeader
@@ -652,57 +1080,84 @@ function Overview({ overview, metrics, cases, onSelect, navigate }) {
         updated={overview.last_updated}
       />
       <Boundary>
-        Real public records power this page. Curated benchmark and hypothetical strategy assumptions
-        are excluded from every KPI below.
+        CFPB complaint data is used to construct descriptive risk priors and workflow examples. It
+        is not ad-level enforcement ground truth. Public demo scope: {authorizedScope};{" "}
+        {displayCount(cfpbCounts.total, "Unavailable")} CFPB-derived cases, including{" "}
+        {displayCount(cfpbCounts.publicNarratives, "Unavailable")} with public consumer narratives
+        and {displayCount(cfpbCounts.structuredSummaries, "Unavailable")} represented by structured
+        product/issue summaries. Source freshness: CFPB retrieved{" "}
+        {overview.cfpb_retrieved_at || "Unavailable"}; score snapshot{" "}
+        {overview.last_updated || "Unavailable"}.
       </Boundary>
+      <OperatingBrief navigate={navigate} />
+      <InterviewPath
+        cases={cases}
+        casesError={casesState.error}
+        navigate={navigate}
+        onSelect={onSelect}
+      />
       <LifecycleStrip navigate={navigate} />
       <SourceStrip sources={overview.sources} />
       <Kpis overview={overview} />
-      <div className="two-col">
-        <section className="surface chart">
-          <div className="section-title">
-            Risk category distribution <span>Real public case mix, not platform prevalence</span>
-          </div>
-          <ResponsiveContainer width="100%" height={245}>
-            <PieChart>
-              <Pie
-                data={metrics.category_distribution}
-                dataKey="cases"
-                nameKey="risk_category"
-                innerRadius={52}
-                outerRadius={78}
-                cx="31%"
-              >
-                {metrics.category_distribution.map((_, index) => (
-                  <Cell key={index} fill={COLORS[index % COLORS.length]} />
-                ))}
-              </Pie>
-              <Tooltip />
-              <Legend
-                layout="vertical"
-                align="right"
-                verticalAlign="middle"
-                formatter={legendLabel}
-                wrapperStyle={{ fontSize: 10, lineHeight: "16px", maxWidth: 215 }}
-              />
-            </PieChart>
-          </ResponsiveContainer>
+      {metrics ? (
+        <div className="two-col">
+          <section className="surface chart">
+            <div className="section-title">
+              Risk category distribution <span>Real public case mix, not platform prevalence</span>
+            </div>
+            <ResponsiveContainer width="100%" height={245}>
+              <PieChart>
+                <Pie
+                  data={metrics.category_distribution || []}
+                  dataKey="cases"
+                  nameKey="risk_category"
+                  innerRadius={52}
+                  outerRadius={78}
+                  cx="31%"
+                >
+                  {(metrics.category_distribution || []).map((_, index) => (
+                    <Cell key={index} fill={COLORS[index % COLORS.length]} />
+                  ))}
+                </Pie>
+                <Tooltip />
+                <Legend
+                  layout="vertical"
+                  align="right"
+                  verticalAlign="middle"
+                  formatter={legendLabel}
+                  wrapperStyle={{ fontSize: 10, lineHeight: "16px", maxWidth: 215 }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </section>
+          <section className="surface chart">
+            <div className="section-title">
+              Dated record volume <span>Descriptive trend</span>
+            </div>
+            <ResponsiveContainer width="100%" height={245}>
+              <AreaChart data={metrics.anomalies || []}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="date" minTickGap={24} />
+                <YAxis />
+                <Tooltip />
+                <Area dataKey="cases" stroke="#3476bc" fill="#dce8f5" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </section>
+        </div>
+      ) : (
+        <section className="surface optional-unavailable">
+          <Empty
+            title={
+              metricsState.loading ? "Loading overview metrics" : "Overview metrics unavailable"
+            }
+            detail={
+              metricsState.error ||
+              "The evidence scope and governance shell remain available while optional metrics load."
+            }
+          />
         </section>
-        <section className="surface chart">
-          <div className="section-title">
-            Dated record volume <span>Descriptive trend</span>
-          </div>
-          <ResponsiveContainer width="100%" height={245}>
-            <AreaChart data={metrics.anomalies}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} />
-              <XAxis dataKey="date" minTickGap={24} />
-              <YAxis />
-              <Tooltip />
-              <Area dataKey="cases" stroke="#3476bc" fill="#dce8f5" />
-            </AreaChart>
-          </ResponsiveContainer>
-        </section>
-      </div>
+      )}
       <section className="surface queue-preview">
         <div className="section-title">
           Investigation queue{" "}
@@ -710,7 +1165,13 @@ function Overview({ overview, metrics, cases, onSelect, navigate }) {
             Open full queue <ArrowRight size={15} />
           </button>
         </div>
-        <RiskTable cases={cases} onSelect={onSelect} compact />
+        {casesState.error ? (
+          <Empty title="Case preview unavailable" detail={casesState.error} />
+        ) : casesState.loading ? (
+          <Empty title="Loading case preview" detail="The rest of Command Center remains usable." />
+        ) : (
+          <RiskTable cases={cases} onSelect={onSelect} compact />
+        )}
       </section>
     </>
   );
@@ -719,7 +1180,7 @@ function Overview({ overview, metrics, cases, onSelect, navigate }) {
 function QueuePage({ categories, onSelect, overview }) {
   const pageSize = 100;
   const [rows, setRows] = useState([]);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState(null);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [source, setSource] = useState("");
@@ -729,13 +1190,16 @@ function QueuePage({ categories, onSelect, overview }) {
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const requestSequenceRef = useRef(0);
   useEffect(() => {
     setOffset(0);
   }, [search, category, source, severity, language, action]);
   useEffect(() => {
+    const requestId = ++requestSequenceRef.current;
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError("");
     const timer = setTimeout(async () => {
-      setLoading(true);
-      setLoadError("");
       const params = new URLSearchParams({
         search,
         category,
@@ -748,21 +1212,32 @@ function QueuePage({ categories, onSelect, overview }) {
       });
       try {
         const [cases, count] = await Promise.all([
-          api(`/cases?${params}`),
-          api(`/cases/count?${params}`),
+          api(`/cases?${params}`, { signal: controller.signal }),
+          api(`/cases/count?${params}`, { signal: controller.signal }),
         ]);
+        if (!shouldApplyRequest(requestId, requestSequenceRef.current, controller.signal.aborted))
+          return;
         setRows(cases);
         setTotal(count.total);
       } catch (error) {
+        if (
+          error.name === "AbortError" ||
+          !shouldApplyRequest(requestId, requestSequenceRef.current, controller.signal.aborted)
+        )
+          return;
         setLoadError(error.message);
       } finally {
-        setLoading(false);
+        if (shouldApplyRequest(requestId, requestSequenceRef.current, controller.signal.aborted))
+          setLoading(false);
       }
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [search, category, source, severity, language, action, offset]);
-  const shownEnd = Math.min(total, offset + rows.length);
-  const metaRecords = overview?.sources?.find((item) => item.key === "meta")?.records || 0;
+  const shownEnd = total == null ? offset + rows.length : Math.min(total, offset + rows.length);
+  const metaRecords = overview?.sources?.find((item) => item.key === "meta")?.records;
   return (
     <>
       <PageHeader
@@ -770,10 +1245,12 @@ function QueuePage({ categories, onSelect, overview }) {
         title="Review Queue"
         subtitle="Segment the complete mart and open an inspectable Investigation Desk trace."
       />
-      <Boundary tone={metaRecords ? "blue" : "amber"}>
-        {metaRecords
+      <Boundary tone={Number(metaRecords) > 0 ? "blue" : "amber"}>
+        {Number(metaRecords) > 0
           ? "Queue includes authorized public-ad records and complaint priors; source scope determines which decisions are permitted."
-          : "Current snapshot is a CFPB complaint-prior backlog. These rows support analyst research prioritization only—never ad enforcement."}
+          : metaRecords === 0
+            ? "Current snapshot is a CFPB complaint-prior backlog. These rows support analyst research prioritization only—never ad enforcement. Priority score and rule confidence are triage fields, not calibrated violation probabilities."
+            : "Authorized-ad count is unavailable. Each row retains its own source and decision-scope boundary."}
       </Boundary>
       <section className="surface filters">
         <label>
@@ -845,7 +1322,9 @@ function QueuePage({ categories, onSelect, overview }) {
           <span>
             {loading
               ? "Loading…"
-              : `${fmt.format(total ? offset + 1 : 0)}–${fmt.format(shownEnd)} of ${fmt.format(total)} scoped records`}
+              : total == null
+                ? "Scoped record total unavailable"
+                : `${displayCount(total ? offset + 1 : 0)}–${displayCount(shownEnd)} of ${displayCount(total)} scoped records`}
           </span>
         </div>
         {loadError ? (
@@ -861,10 +1340,13 @@ function QueuePage({ categories, onSelect, overview }) {
             Previous
           </button>
           <span>
-            Page {Math.floor(offset / pageSize) + 1} of {Math.max(1, Math.ceil(total / pageSize))}
+            Page {Math.floor(offset / pageSize) + 1}
+            {total == null
+              ? " · total unavailable"
+              : ` of ${Math.max(1, Math.ceil(total / pageSize))}`}
           </span>
           <button
-            disabled={shownEnd >= total || loading}
+            disabled={total == null || shownEnd >= total || loading}
             onClick={() => setOffset((value) => value + pageSize)}
           >
             Next
@@ -1207,7 +1689,10 @@ function StrategyBuilderPage() {
                 value={current?.mandatory_human_review ? "mandatory" : "conditional"}
               />
               <Metric label="Capacity" value={current?.reviewer_capacity} />
-              <Metric label="Latency guardrail" value={`${current?.latency_guardrail_ms} ms`} />
+              <Metric
+                label="Latency guardrail"
+                value={displayUnit(current?.latency_guardrail_ms, "ms")}
+              />
             </div>
           </section>
           <section className="surface strategy-version candidate">
@@ -1239,7 +1724,7 @@ function StrategyBuilderPage() {
                 aria-label="Candidate escalation threshold"
                 type="range"
                 min={risk}
-                max={candidate?.soft_reject_threshold || 0.74}
+                max={candidate?.soft_reject_threshold ?? 0.74}
                 step="0.01"
                 value={escalation}
                 onChange={(event) => updatePreviewInput(setEscalation)(Number(event.target.value))}
@@ -1331,10 +1816,16 @@ function StrategyBuilderPage() {
   );
 }
 function Metric({ label, value }) {
+  const renderedValue =
+    value == null || value === ""
+      ? "—"
+      : typeof value === "number" && value !== 0 && Math.abs(value) < 1
+        ? value.toFixed(2)
+        : value;
   return (
     <div>
       <span>{label}</span>
-      <strong>{typeof value === "number" && value < 1 ? value.toFixed(2) : value}</strong>
+      <strong>{renderedValue}</strong>
     </div>
   );
 }
@@ -1350,25 +1841,28 @@ function StrategyEvaluationPage() {
   });
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState("");
+  const [resultsStale, setResultsStale] = useState(false);
   const rerun = async () => {
     setRunning(true);
     setRunError("");
     try {
-      state.setData(
-        await api("/strategy-evaluation", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(assumptions),
-        }),
-      );
+      const result = await api("/strategy-evaluation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(assumptions),
+      });
+      state.setData(result);
+      setResultsStale(false);
     } catch (error) {
       setRunError(error.message);
     } finally {
       setRunning(false);
     }
   };
-  const update = (key, value) =>
+  const update = (key, value) => {
     setAssumptions((current) => ({ ...current, [key]: Number(value) }));
+    setResultsStale(true);
+  };
   const data = state.data;
   const units = {
     review_minutes_per_case: "minutes / case",
@@ -1408,7 +1902,11 @@ function StrategyEvaluationPage() {
             </label>
           ))}
           <button className="primary" disabled={running} onClick={rerun}>
-            {running ? "Evaluating…" : "Re-run comparison"}
+            {running
+              ? "Evaluating…"
+              : resultsStale
+                ? "Re-run to refresh stale results"
+                : "Re-run comparison"}
           </button>
           {runError && (
             <p className="error-text" role="alert">
@@ -1416,7 +1914,18 @@ function StrategyEvaluationPage() {
             </p>
           )}
         </section>
-        <div className="compare-strategies">
+        {resultsStale && (
+          <Boundary tone="amber">
+            STALE — assumptions changed. Previous result cards remain visible for comparison but are
+            not current until the evaluation reruns successfully.
+          </Boundary>
+        )}
+        <div
+          className={`compare-strategies ${resultsStale ? "stale-results" : ""}`}
+          aria-label={
+            resultsStale ? "Stale strategy evaluation results" : "Strategy evaluation results"
+          }
+        >
           {[
             ["Current v1", data?.current],
             ["Candidate v2", data?.candidate],
@@ -1425,29 +1934,34 @@ function StrategyEvaluationPage() {
               <div className="section-title">
                 {label}
                 <Pill tone={label.includes("Current") ? "approve" : "medium"}>{row?.status}</Pill>
+                {resultsStale && <Pill tone="medium">STALE</Pill>}
               </div>
               <div className="eval-grid">
                 <Metric label="Review volume" value={row?.review_queue_volume} />
                 <Metric label="Reviewer utilization" value={pct(row?.reviewer_utilization)} />
-                <Metric label="Handling time" value={`${row?.estimated_handling_minutes} min`} />
-                <Metric label="SLA pressure" value={row?.estimated_sla_pressure} />
-                <Metric label="Review cost" value={money.format(row?.estimated_review_cost || 0)} />
                 <Metric
-                  label="Actual model cost"
-                  value={money.format(row?.estimated_model_cost || 0)}
+                  label="Handling time"
+                  value={
+                    row?.estimated_handling_minutes == null
+                      ? "—"
+                      : `${row.estimated_handling_minutes} min`
+                  }
                 />
+                <Metric label="SLA pressure" value={row?.estimated_sla_pressure} />
+                <Metric label="Review cost" value={displayMoney(row?.estimated_review_cost)} />
+                <Metric label="Actual model cost" value={displayMoney(row?.estimated_model_cost)} />
                 <Metric
                   label="Model cost if applied"
-                  value={money.format(row?.illustrative_model_cost_if_applied || 0)}
+                  value={displayMoney(row?.illustrative_model_cost_if_applied)}
                 />
                 <Metric
                   label="Revenue at risk"
-                  value={money.format(row?.illustrative_revenue_at_risk || 0)}
+                  value={displayMoney(row?.illustrative_revenue_at_risk)}
                 />
                 <Metric label="Missed-risk scenarios" value={row?.benchmark_missed_risk_cases} />
                 <Metric
                   label="Illustrative harm cost"
-                  value={money.format(row?.illustrative_harm_cost || 0)}
+                  value={displayMoney(row?.illustrative_harm_cost)}
                 />
                 <Metric
                   label="False-positive exposure"
@@ -1458,7 +1972,7 @@ function StrategyEvaluationPage() {
             </section>
           ))}
         </div>
-        <section className="surface sensitivity">
+        <section className={`surface sensitivity ${resultsStale ? "stale-results" : ""}`}>
           <div className="section-title">
             Threshold sensitivity{" "}
             <span>Curated benchmark only · blue review volume · red missed-risk scenarios</span>
@@ -1709,15 +2223,19 @@ function BenchmarkLabPage() {
 
 function LaunchReadinessPage() {
   const readiness = useEndpoint("/launch-readiness");
+  const holdout = useEndpoint("/holdout-benchmark");
   const mandarin = useEndpoint("/mandarin");
-  const observed = (value) =>
+  const holdoutCount = heldoutScenarioCount(holdout.data);
+  const observed = (value, required = "") =>
     value == null
       ? "not available"
       : typeof value === "boolean"
         ? value
           ? "yes"
           : "no"
-        : String(value);
+        : typeof value === "number" && required.includes("%")
+          ? pct(value)
+          : String(value);
   return (
     <>
       <PageHeader
@@ -1732,6 +2250,16 @@ function LaunchReadinessPage() {
           {readiness.data?.decision} Passing the curated benchmark does not bypass production
           controls.
         </Boundary>
+        <DataState {...holdout}>
+          <Boundary tone="amber">
+            The same-author held-out check remains below threshold: candidate v2.1 reaches{" "}
+            {pct(holdout.data?.holdout_set?.candidate_v2_1?.category_agreement)} category and{" "}
+            {pct(holdout.data?.holdout_set?.candidate_v2_1?.routing_agreement)} routing agreement on{" "}
+            {displayCount(holdoutCount, "an unavailable number of")} curated held-out scenarios.
+            This is a quality limitation within authored scenarios, not an estimate of production
+            generalization, even though the tuned development regression gate passes.
+          </Boundary>
+        </DataState>
         <section className="surface readiness-gates">
           <div className="section-title">
             Promotion gate{" "}
@@ -1743,68 +2271,69 @@ function LaunchReadinessPage() {
             <div key={item.key}>
               <Pill tone={item.passed ? "approve" : "medium"}>{item.passed ? "PASS" : "HOLD"}</Pill>
               <strong>{item.key.replaceAll("_", " ")}</strong>
-              <span>Observed {observed(item.observed)}</span>
+              <span>Observed {observed(item.observed, item.required)}</span>
               <span>Required {item.required}</span>
               <small>{item.owner}</small>
             </div>
           ))}
         </section>
-        <section className="readiness-controls">
+        <section className="readiness-controls" aria-label="Production control contracts">
           <article className="surface">
             <ShieldCheck size={22} />
-            <strong>RBAC</strong>
+            <strong>RBAC contract</strong>
             <p>
-              Default deny across reviewer, queue manager, policy owner, release manager, and
-              auditor roles.
+              The tested domain contract is default-deny. This demo has no verified identity
+              adapter, so production roles cannot be proven here.
             </p>
           </article>
           <article className="surface">
             <UserFocus size={22} />
-            <strong>Independent labels</strong>
+            <strong>Independent-label contract</strong>
             <p>
-              Two distinct reviewers stay blind until both submit; disagreements require
-              adjudication.
+              Declared IDs must differ and disagreements require adjudication; only verified
+              identities could prove two independent people.
             </p>
           </article>
           <article className="surface">
             <Clock size={22} />
-            <strong>SLA monitoring</strong>
+            <strong>SLA adapter required</strong>
             <p>
-              Tracks open, overdue, due-soon, and completed-on-time assignments from persisted
-              timestamps.
+              The domain service can evaluate assignment timestamps, but no durable production
+              assignment adapter or reviewer-SLA history is connected.
             </p>
           </article>
           <article className="surface">
             <Strategy size={22} />
-            <strong>Promotion & rollback</strong>
+            <strong>Release adapter required</strong>
             <p>
-              Release-manager execution, explicit reason, rollback target, and append-only audit
-              events.
+              Promotion and rollback rules are tested in memory; a release adapter and durable
+              append-only audit sink are still required.
             </p>
           </article>
         </section>
         <section className="surface public-evidence-inline">
           <div className="section-title">
-            External evidence now loaded <span>Useful validation · not a gate bypass</span>
+            External aggregate evidence <span>Descriptive context · not a gate bypass</span>
           </div>
           <Metric
-            label="Real public ads"
-            value={readiness.data?.public_evidence?.real_ad_records}
+            label="Source ads represented"
+            value={readiness.data?.public_evidence?.source_ads_represented_in_aggregates}
           />
           <Metric
             label="Independent annotators"
             value={readiness.data?.public_evidence?.independent_annotators}
           />
           <div>
-            <Pill tone="approve">LOADED</Pill>
+            <Pill tone="approve">AGGREGATES LOADED</Pill>
             <strong>{readiness.data?.public_evidence?.label_scope}</strong>
             <p>{readiness.data?.public_evidence?.why}</p>
           </div>
         </section>
         <Boundary tone="amber">
-          Public ad-perception evidence is now loaded, but authorized platform ads, internal
-          enforcement truth, organization-verified identities, reviewer decision SLA history, and
-          policy approval are still absent. Those production gates correctly remain HOLD.
+          Aggregate public ad-perception evidence is loaded; row-level ads and source media are not.
+          Authorized platform ads, internal enforcement truth, organization-verified identities,
+          reviewer decision SLA history, and policy approval are still absent. Those production
+          gates correctly remain HOLD.
         </Boundary>
       </DataState>
       <DataState {...mandarin}>
@@ -1843,14 +2372,14 @@ function PublicEvidencePage() {
   const availability = data?.availability_monitoring;
   const answerRows = [
     [
-      "Real public ads",
+      "Real ad-level records",
       data?.answer?.real_public_ads,
-      "UW research ads are loaded; TikTok requires approved API access.",
+      "UW-derived aggregate statistics are loaded; source ads and media are not republished or normalized into the product mart.",
     ],
     [
       "Independent labels",
       data?.answer?.independent_public_labels,
-      "Useful external validation, not enforcement ground truth.",
+      "Useful external participant-perception context, not enforcement ground truth.",
     ],
     [
       "Formal identity",
@@ -1867,14 +2396,14 @@ function PublicEvidencePage() {
     <>
       <PageHeader
         eyebrow="Public evidence → bounded operational proof"
-        title="External Validation Registry"
+        title="External Evidence Registry"
         subtitle="Use real public records wherever defensible, and refuse substitutions that would corrupt an enforcement claim."
       />
       <DataState {...state}>
         <Boundary>
-          {uw?.ad_records} real web ads and {fmt.format(uw?.rating_observations || 0)} human rating
-          observations are loaded as aggregate external evidence. No source media or participant
-          comments are republished.
+          Derived aggregate statistics represent {displayCount(uw?.ad_records)} source web ads and{" "}
+          {displayCount(uw?.rating_observations)} human rating observations. Row-level ads, source
+          media, and participant comments are not loaded or republished.
         </Boundary>
         <section className="evidence-answer-grid">
           {answerRows.map(([label, answer, detail]) => (
@@ -1900,14 +2429,16 @@ function PublicEvidencePage() {
               >
                 {source.status.includes("loaded")
                   ? "LOADED"
-                  : source.status.includes("configured")
-                    ? "CONFIGURED"
-                    : "APPROVAL REQUIRED"}
+                  : source.status.includes("raw_connector")
+                    ? "RAW CONNECTOR"
+                    : source.status.includes("configured")
+                      ? "CONFIGURED"
+                      : "APPROVAL REQUIRED"}
               </Pill>
               <div>
                 <strong>{source.name}</strong>
                 <span>
-                  {fmt.format(source.records || 0)} records · {source.label_scope}
+                  {displayCount(source.records)} records · {source.label_scope}
                 </span>
                 <p>{source.truth_boundary}</p>
               </div>
@@ -1923,12 +2454,16 @@ function PublicEvidencePage() {
               Independent perception evidence <span>UW CHI 2021</span>
             </div>
             <div className="proof-kpis">
-              <Metric label="Ads" value={fmt.format(uw?.ad_records || 0)} />
-              <Metric label="Annotators" value={fmt.format(uw?.reported_unique_annotators || 0)} />
-              <Metric label="Ratings" value={fmt.format(uw?.rating_observations || 0)} />
+              <Metric label="Ads" value={displayCount(uw?.ad_records)} />
+              <Metric label="Annotators" value={displayCount(uw?.reported_unique_annotators)} />
+              <Metric label="Ratings" value={displayCount(uw?.rating_observations)} />
               <Metric
                 label="Mean rating"
-                value={`${Number(uw?.mean_overall_rating_1_to_7 || 0).toFixed(2)} / 7`}
+                value={
+                  uw?.mean_overall_rating_1_to_7 == null
+                    ? "—"
+                    : `${Number(uw.mean_overall_rating_1_to_7).toFixed(2)} / 7`
+                }
               />
             </div>
             <div className="opinion-table">
@@ -1947,19 +2482,49 @@ function PublicEvidencePage() {
               Operational evidence <span>Measured, not borrowed</span>
             </div>
             <div>
-              <Pill tone={availability?.reporting_eligible ? "approve" : "medium"}>
-                {availability?.reporting_eligible ? "REPORTABLE" : "EARLY"}
+              <Pill tone={availability?.sample_sufficient ? "approve" : "medium"}>
+                {availability?.status_label ||
+                  (availability?.sample_sufficient ? "REPORTABLE" : "INSUFFICIENT HISTORY")}
               </Pill>
-              <strong>{availability?.observation_count || 0} external probes</strong>
+              <strong>{displayCount(availability?.observation_count)} valid external probes</strong>
               <p>
-                {availability?.observed_availability == null
-                  ? "The scheduled monitor is ready; no availability percentage is claimed before a real observation."
-                  : `${pct(availability.observed_availability)} observed reachability. ${availability.claim_boundary}`}
+                {availability?.sample_sufficient && availability?.observed_reachability != null
+                  ? `${pct(availability.observed_reachability)} observed reachability across the eligible observation window.`
+                  : "Insufficient monitoring history"}
+                {Number(availability?.measurement_error_count) > 0
+                  ? ` · ${displayCount(availability.measurement_error_count)} client measurement error excluded.`
+                  : ""}
               </p>
+              <dl className="monitoring-details">
+                <div>
+                  <dt>Observation window</dt>
+                  <dd>
+                    {availability?.observation_window
+                      ? `${availability.observation_window.start || "—"} → ${availability.observation_window.end || "—"} · ${displayCount(availability.observation_window.days)} days`
+                      : "Unavailable"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Last successful probe</dt>
+                  <dd>{displayProbe(availability?.last_successful_probe)}</dd>
+                </div>
+                <div>
+                  <dt>Latest probe</dt>
+                  <dd>
+                    {displayProbe(availability?.latest_probe)} ·{" "}
+                    {displayProbeResult(
+                      availability?.latest_probe,
+                      availability?.latest_probe_result,
+                    )}
+                  </dd>
+                </div>
+              </dl>
             </div>
             <div>
               <Pill tone="medium">IDENTITY</Pill>
-              <strong>{data?.identity_provider?.status.replaceAll("_", " ")}</strong>
+              <strong>
+                {data?.identity_provider?.status?.replaceAll("_", " ") || "Status unavailable"}
+              </strong>
               <p>{data?.identity_provider?.reason}</p>
             </div>
             <Boundary tone="amber">
@@ -1970,8 +2535,8 @@ function PublicEvidencePage() {
         </section>
         <section className="surface">
           <div className="section-title">
-            Taxonomy alignment{" "}
-            <span>Independent human perception vs. prioritized risk categories</span>
+            Descriptive category alignment{" "}
+            <span>Independent human perception under an analyst-authored mapping</span>
           </div>
           <Boundary>{uw?.taxonomy_alignment?.method}</Boundary>
           <div className="feature-table">
@@ -2000,11 +2565,12 @@ function PublicEvidencePage() {
 function HoldoutPanel() {
   const state = useEndpoint("/holdout-benchmark");
   const d = state.data;
+  const scenarioCount = heldoutScenarioCount(d);
   return (
     <section className="surface">
       <div className="section-title">
-        Held-out generalization{" "}
-        <span>Authored after v2.1 froze · estimates generalization, not regression</span>
+        Same-author held-out scenario check{" "}
+        <span>Authored after v2.1 froze · transfer check only, not external generalization</span>
       </div>
       <DataState {...state}>
         <Boundary tone="amber">{d?.label}</Boundary>
@@ -2015,7 +2581,9 @@ function HoldoutPanel() {
               {pct(d?.development_set?.candidate_v2_1?.category_agreement)} →{" "}
               {pct(d?.holdout_set?.candidate_v2_1?.category_agreement)}
             </strong>
-            <small>gap {pct(d?.generalization_gap?.category_agreement)}</small>
+            <small>
+              development-to-held-out gap {pct(d?.generalization_gap?.category_agreement)}
+            </small>
           </div>
           <div className="surface">
             <span>v2.1 routing · dev → held-out</span>
@@ -2023,21 +2591,23 @@ function HoldoutPanel() {
               {pct(d?.development_set?.candidate_v2_1?.routing_agreement)} →{" "}
               {pct(d?.holdout_set?.candidate_v2_1?.routing_agreement)}
             </strong>
-            <small>gap {pct(d?.generalization_gap?.routing_agreement)}</small>
+            <small>
+              development-to-held-out gap {pct(d?.generalization_gap?.routing_agreement)}
+            </small>
           </div>
           <div className="surface">
-            <span>v1 held-out baseline</span>
+            <span>v1 same-author held-out baseline</span>
             <strong>
               {pct(d?.holdout_set?.v1?.category_agreement)} /{" "}
               {pct(d?.holdout_set?.v1?.routing_agreement)}
             </strong>
-            <small>category / routing on {d?.holdout_set?.v1?.scenario_count} unseen</small>
+            <small>category / routing on {displayCount(scenarioCount)} curated scenarios</small>
           </div>
         </div>
         <Boundary>{d?.readout}</Boundary>
         <section className="surface failure-analysis">
           <div className="section-title">
-            Held-out misses <span>{d?.holdout_misses?.length || 0} scenarios</span>
+            Held-out misses <span>{displayCount(d?.holdout_misses?.length)} scenarios</span>
           </div>
           {(d?.holdout_misses || []).slice(0, 8).map((row) => (
             <div className="failure-row" key={row.scenario_id}>
@@ -2123,21 +2693,29 @@ function RuleVsLlmPanel() {
             value={
               data?.estimated_llm_cost_usd == null
                 ? "unavailable"
-                : money.format(data.estimated_llm_cost_usd)
+                : displayMoney(data.estimated_llm_cost_usd)
             }
           />
           <Metric
             label="Failures"
-            value={data?.llm_requested ? (data?.failure_count ?? 0) : "not run"}
+            value={
+              data?.llm_requested
+                ? data?.failure_count == null
+                  ? "Unavailable"
+                  : displayCount(data.failure_count)
+                : "not run"
+            }
           />
         </div>
         {data?.llm_available ? (
           <button className="primary" disabled={running} onClick={run}>
-            {running ? "Running authorized comparison…" : "Run authorized LLM comparison"}
+            {running
+              ? "Running operator-triggered comparison…"
+              : "Run operator-triggered LLM comparison"}
           </button>
         ) : (
           <p className="microcopy">
-            No API key is configured. No model call is made and no output is fabricated.
+            {modelAssistanceUnavailableMessage(data?.model_assistance_status)}
           </p>
         )}
         {runError && (
@@ -2150,7 +2728,7 @@ function RuleVsLlmPanel() {
   );
 }
 
-function MetricsPage({ metrics }) {
+function MetricsPage({ metrics, navigate }) {
   const operations = useEndpoint("/operational-performance");
   const stages = Object.entries(operations.data?.stages || {});
   const diagnosis = metrics.metric_change_summary || {};
@@ -2172,11 +2750,11 @@ function MetricsPage({ metrics }) {
         </div>
         <dl>
           <div>
-            <dt>Recent 90d</dt>
+            <dt>Recent 90d · n={diagnosis.recent_case_count}</dt>
             <dd>{pct(diagnosis.recent_high_priority_rate)}</dd>
           </div>
           <div>
-            <dt>Prior 90d</dt>
+            <dt>Prior 90d · n={diagnosis.baseline_case_count}</dt>
             <dd>{pct(diagnosis.baseline_high_priority_rate)}</dd>
           </div>
           <div>
@@ -2212,15 +2790,23 @@ function MetricsPage({ metrics }) {
         </section>
         <section className="surface">
           <div className="section-title">
-            Feature lift <span>Descriptive differentiation</span>
+            Feature lift <span>Support-gated descriptive differentiation</span>
+            <button onClick={() => navigate("evaluation")}>
+              Test strategy tradeoffs <ArrowRight size={15} />
+            </button>
           </div>
+          <p className="microcopy">{metrics.feature_lift_methodology?.claim_boundary}</p>
           <div className="feature-table">
             {metrics.feature_lift.map((row, index) => (
               <div key={row.term}>
                 <b>{index + 1}</b>
                 <strong>{row.term}</strong>
-                <span>{row.high_risk_cases} high-priority</span>
-                <Pill>{row.lift}×</Pill>
+                <span>
+                  {row.high_risk_cases} of {row.cases} high-priority
+                </span>
+                <Pill tone={row.support_status === "meets_support_floor" ? "approve" : "medium"}>
+                  {row.support_status === "meets_support_floor" ? `${row.lift}×` : "low support"}
+                </Pill>
               </div>
             ))}
           </div>
@@ -2257,13 +2843,22 @@ function MetricsPage({ metrics }) {
           <DataState {...operations}>
             <div className="eval-grid">
               <Metric label="Requests measured" value={operations.data?.request_count} />
-              <Metric label="p50 latency" value={`${operations.data?.p50_latency_ms} ms`} />
-              <Metric label="p95 latency" value={`${operations.data?.p95_latency_ms} ms`} />
-              <Metric label="p99 latency" value={`${operations.data?.p99_latency_ms} ms`} />
+              <Metric
+                label="p50 latency"
+                value={displayUnit(operations.data?.p50_latency_ms, "ms")}
+              />
+              <Metric
+                label="p95 latency"
+                value={displayUnit(operations.data?.p95_latency_ms, "ms")}
+              />
+              <Metric
+                label="p99 latency"
+                value={displayUnit(operations.data?.p99_latency_ms, "ms")}
+              />
               <Metric label="Failures" value={operations.data?.failure_count} />
               <Metric
                 label="Throughput"
-                value={`${operations.data?.throughput_cases_per_second}/s`}
+                value={displayUnit(operations.data?.throughput_cases_per_second, "cases/s")}
               />
             </div>
             <div className="feature-table">
@@ -2271,8 +2866,8 @@ function MetricsPage({ metrics }) {
                 <div key={name}>
                   <b>·</b>
                   <strong>{name.replaceAll("_", " ")}</strong>
-                  <span>p95 {row.p95_latency_ms} ms</span>
-                  <Pill>{row.measurement_count} runs</Pill>
+                  <span>p95 {displayUnit(row.p95_latency_ms, "ms")}</span>
+                  <Pill>{displayUnit(row.measurement_count, "runs")}</Pill>
                 </div>
               ))}
             </div>
@@ -2284,38 +2879,69 @@ function MetricsPage({ metrics }) {
 }
 
 function FeedbackPage({ evaluation, health }) {
+  const governance = evaluation.review_governance || {};
+  const metricsEligible = governance.metrics_eligible ?? evaluation.metrics_eligible ?? false;
+  const approvedLabels =
+    evaluation.governance_approved_labeled_cases ??
+    evaluation.approved_labeled_cases ??
+    evaluation.labeled_cases;
   return (
     <>
       <PageHeader
         eyebrow="Controlled iteration"
         title="Human Feedback"
-        subtitle="Reviewer decisions unlock eligible quality metrics without manufacturing labels."
+        subtitle="Declared-ID consensus and adjudication demonstrate the workflow; verified identity remains a production gate."
       />
       <Boundary>
         {health.feedback_writable
-          ? "Local writable mart: reviewer decisions persist separately from original scores."
+          ? "Local writable mart: reviewer decisions persist separately from original scores, but self-declared IDs do not prove reviewer independence."
           : "Public deployment is read-only. No ephemeral serverless label is presented as durable feedback."}
+      </Boundary>
+      <Boundary tone={metricsEligible ? "blue" : "amber"}>
+        {metricsEligible
+          ? "Governance-approved authorized-ad labels are eligible for evaluation."
+          : "Performance metrics withheld — insufficient governance-approved ground truth."}
       </Boundary>
       <section className="surface callout">
         <CheckCircle size={26} />
         <div>
-          <strong>{evaluation.labeled_cases || 0} eligible cases labeled</strong>
+          <strong>{displayCount(approvedLabels)} governance-approved cases labeled</strong>
           <p>{evaluation.label_note}</p>
+        </div>
+      </section>
+      <section className="surface governance-summary feedback-governance">
+        <div>
+          <span>Review state</span>
+          <strong>{String(governance.state || "UNAVAILABLE").replaceAll("_", " ")}</strong>
+        </div>
+        <div>
+          <span>Submitted reviews</span>
+          <strong>{displayCount(governance.submitted_review_count ?? governance.count)}</strong>
+        </div>
+        <div>
+          <span>Approved decision</span>
+          <strong>{governance.decision || "No approved decision"}</strong>
         </div>
       </section>
       <section className="surface">
         <div className="eval-grid">
           <Metric
             label="Precision"
-            value={evaluation.precision == null ? "Awaiting labels" : pct(evaluation.precision)}
+            value={
+              metricsEligible && evaluation.precision != null
+                ? pct(evaluation.precision)
+                : "Withheld"
+            }
           />
           <Metric
             label="Recall"
-            value={evaluation.recall == null ? "Awaiting labels" : pct(evaluation.recall)}
+            value={
+              metricsEligible && evaluation.recall != null ? pct(evaluation.recall) : "Withheld"
+            }
           />
           <Metric
             label="F1"
-            value={evaluation.f1 == null ? "Awaiting labels" : pct(evaluation.f1)}
+            value={metricsEligible && evaluation.f1 != null ? pct(evaluation.f1) : "Withheld"}
           />
           <Metric label="Scored cases" value={evaluation.scored_cases} />
         </div>
@@ -2370,26 +2996,70 @@ function ProvenancePage() {
   );
 }
 
+function OptionalPageUnavailable({ eyebrow, title, subtitle, state }) {
+  return (
+    <>
+      <PageHeader eyebrow={eyebrow} title={title} subtitle={subtitle} />
+      <section className="surface optional-unavailable">
+        <Empty
+          title={state.loading ? `Loading ${title}` : `${title} unavailable`}
+          detail={
+            state.error ||
+            "This optional evidence surface is unavailable; the core provenance and governance shell remains usable."
+          }
+        />
+      </section>
+    </>
+  );
+}
+
 export function App() {
   const [page, setPage] = useState("overview");
   const [selectedCase, setSelectedCase] = useState(null);
   const [data, setData] = useState({
-    health: { feedback_writable: true },
+    health: null,
     overview: null,
     metrics: null,
     cases: [],
   });
+  const [optionalState, setOptionalState] = useState({
+    metrics: { loading: true, error: "" },
+    cases: { loading: true, error: "" },
+  });
   const [error, setError] = useState("");
   const load = useCallback(async () => {
+    setError("");
+    setOptionalState({
+      metrics: { loading: true, error: "" },
+      cases: { loading: true, error: "" },
+    });
+    const optionalRequests = Promise.allSettled([api("/metrics"), api("/cases?limit=8")]);
     try {
-      const [health, overview, metrics, cases] = await Promise.all([
-        api("/health"),
-        api("/overview"),
-        api("/metrics"),
-        api("/cases?limit=8"),
-      ]);
-      setData({ health, overview, metrics, cases });
+      const [health, overview] = await Promise.all([api("/health"), api("/overview")]);
+      setData((current) => ({ ...current, health, overview }));
       setError("");
+      const [metricsResult, casesResult] = await optionalRequests;
+      setData((current) => ({
+        ...current,
+        metrics: metricsResult.status === "fulfilled" ? metricsResult.value : null,
+        cases: casesResult.status === "fulfilled" ? casesResult.value : [],
+      }));
+      setOptionalState({
+        metrics: {
+          loading: false,
+          error:
+            metricsResult.status === "rejected"
+              ? metricsResult.reason?.message || "Overview metrics request failed."
+              : "",
+        },
+        cases: {
+          loading: false,
+          error:
+            casesResult.status === "rejected"
+              ? casesResult.reason?.message || "Case preview request failed."
+              : "",
+        },
+      });
     } catch (e) {
       setError(e.message);
     }
@@ -2420,11 +3090,19 @@ export function App() {
     );
   let content;
   if (page === "overview")
-    content = <Overview {...data} onSelect={setSelectedCase} navigate={setPage} />;
+    content = (
+      <Overview
+        {...data}
+        metricsState={optionalState.metrics}
+        casesState={optionalState.cases}
+        onSelect={setSelectedCase}
+        navigate={setPage}
+      />
+    );
   else if (page === "queue")
     content = (
       <QueuePage
-        categories={data.metrics.category_distribution.map((item) => item.risk_category)}
+        categories={(data.metrics?.category_distribution || []).map((item) => item.risk_category)}
         overview={data.overview}
         onSelect={setSelectedCase}
       />
@@ -2434,10 +3112,29 @@ export function App() {
   else if (page === "policy") content = <PolicyStudioPage />;
   else if (page === "strategy") content = <StrategyBuilderPage />;
   else if (page === "evaluation") content = <StrategyEvaluationPage />;
-  else if (page === "metrics") content = <MetricsPage metrics={data.metrics} />;
+  else if (page === "metrics")
+    content = data.metrics ? (
+      <MetricsPage metrics={data.metrics} navigate={setPage} />
+    ) : (
+      <OptionalPageUnavailable
+        eyebrow="Operational monitoring and descriptive attribution"
+        title="Metric Diagnosis"
+        subtitle="Optional metrics failed without taking down the core product shell."
+        state={optionalState.metrics}
+      />
+    );
   else if (page === "benchmark") content = <BenchmarkLabPage />;
   else if (page === "feedback")
-    content = <FeedbackPage evaluation={data.metrics.evaluation || {}} health={data.health} />;
+    content = data.metrics ? (
+      <FeedbackPage evaluation={data.metrics.evaluation || {}} health={data.health} />
+    ) : (
+      <OptionalPageUnavailable
+        eyebrow="Controlled iteration"
+        title="Human Feedback"
+        subtitle="Evaluation metrics are optional; governance remains fail-closed."
+        state={optionalState.metrics}
+      />
+    );
   else if (page === "evidence") content = <PublicEvidencePage />;
   else if (page === "readiness") content = <LaunchReadinessPage />;
   else content = <ProvenancePage />;
@@ -2496,7 +3193,7 @@ export function App() {
           caseId={selectedCase}
           onClose={closeCase}
           onFeedback={load}
-          feedbackWritable={data.health.feedback_writable}
+          feedbackWritable={Boolean(data.health?.feedback_writable)}
         />
       )}
     </div>

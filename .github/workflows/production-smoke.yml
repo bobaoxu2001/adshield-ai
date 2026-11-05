@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: production-evidence-monitor
+  cancel-in-progress: false
+
 jobs:
   public-api-smoke:
     runs-on: ubuntu-latest
@@ -20,11 +24,34 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Restore cumulative observation history
+        uses: actions/cache/restore@v4
+        with:
+          path: production-observation.json
+          key: production-observation-${{ github.run_id }}
+          restore-keys: |
+            production-observation-
+
+      - name: Seed history from the tracked release snapshot
+        run: |
+          if [ ! -f production-observation.json ]; then
+            cp data/public_validation/production_availability.json production-observation.json
+          fi
+
       - name: Record production observation
+        id: probe
+        continue-on-error: true
         run: |
           python scripts/record_availability_probe.py \
             --url https://adshield-ai-seven.vercel.app \
             --output production-observation.json
+
+      - name: Save cumulative observation history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: production-observation.json
+          key: production-observation-${{ github.run_id }}
 
       - name: Upload evidence artifact
         if: always()
@@ -33,3 +60,7 @@ jobs:
           name: production-observation-${{ github.run_id }}
           path: production-observation.json
           retention-days: 90
+
+      - name: Fail closed when the public readiness probe failed
+        if: steps.probe.outcome == 'failure'
+        run: exit 1

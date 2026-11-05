@@ -1,4 +1,4 @@
-# External Validation — UW CHI 2021 Ad Perceptions
+# External Evidence — UW CHI 2021 Ad Perceptions
 
 ## What this dataset is
 
@@ -20,11 +20,12 @@ engine in this project matches **text**, and the project explicitly does not per
 Running the engine over these ads would therefore require capabilities the project deliberately does
 not claim, so **no per-ad engine-vs-human agreement is reported.** Reporting one would be fabricated.
 
-## What is validated instead: category-level alignment
+## What is compared instead: descriptive category-level alignment
 
-The dataset can still answer a real risk-strategy question: **do independent humans perceive the most
-deception in the same categories this project prioritizes?** For every content category with at least
-15 ads, the ingest step aggregates mean annotator deception and clickbait share (see
+The dataset can still support a bounded risk-strategy comparison: **what descriptive alignment appears
+when independent participant perceptions are compared with this project's categories through an
+analyst-authored mapping?** For every content category with at least 15 ads, the ingest step aggregates
+mean annotator deception and clickbait share (see
 `_perception_by_content_category` in [`src/ingest/fetch_uw_bad_ads.py`](../src/ingest/fetch_uw_bad_ads.py)).
 
 Highest independently-perceived deception / clickbait:
@@ -42,15 +43,16 @@ B2B Products (0.11).
 
 ## Finding
 
-The two risk areas the taxonomy most emphasizes — **Health / Weight Loss / Pharmaceuticals** and
-**Deceptive / Misleading Claims** — are exactly where 1,025 independent annotators perceive the most
-deception and clickbait. Categories the taxonomy does not prioritize (journalism, apparel, B2B) draw
-the least. This is **external, independent corroboration of the taxonomy's risk ranking at the
-category level.**
+Under the analyst-authored mapping, categories with higher participant-perceived deception or
+clickbait include **Health and Supplements** and formats mapped to **Deceptive / Misleading Claims**.
+Journalism, apparel, and B2B categories have lower aggregate perception shares in this dataset. This
+is **descriptive category-level alignment only**; AdShield has no formal taxonomy ranking for the
+dataset to validate.
 
 ## Boundaries
 
-- This is category-level corroboration, **not** per-ad enforcement agreement, precision, or recall.
+- This is an analyst-mapped descriptive comparison, **not** independent validation of a taxonomy
+  ranking, per-ad enforcement agreement, precision, or recall.
 - Participant opinions are perceptions, **not** platform policy-violation ground truth.
 - These ads are not TikTok ads and confer **no** production-promotion eligibility
   (`promotion_gate_effect: informative_only`).

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import duckdb
 
 from src.config import settings
+from src.risk.review_governance import governance_approved_labels
 
 
 def evaluation_metrics() -> dict[str, object]:
@@ -19,23 +20,19 @@ def evaluation_metrics() -> dict[str, object]:
             FROM ad_risk_scores
         """).fetchone()
         feedback_count = int(db.execute("SELECT count(*) FROM human_review_feedback").fetchone()[0])
-        eligible_feedback_count = int(db.execute("""
-            SELECT count(*) FROM human_review_feedback f
-            JOIN ad_risk_scores s USING (case_id)
-            WHERE s.source = 'Meta' AND s.decision_scope = 'ad_triage'
-        """).fetchone()[0]) if feedback_count else 0
-        usable = db.execute("""
-                WITH latest AS (
-                  SELECT case_id, reviewer_decision,
-                         row_number() OVER (PARTITION BY case_id ORDER BY created_at DESC) row_num
-                  FROM human_review_feedback
-                )
-                SELECT s.risk_score, l.reviewer_decision
-                FROM ad_risk_scores s JOIN latest l USING (case_id)
-                WHERE l.row_num = 1
-                  AND s.source = 'Meta' AND s.decision_scope = 'ad_triage'
-                  AND l.reviewer_decision IN ('approve', 'reject', 'false positive', 'false negative')
-            """).fetchall() if feedback_count else []
+        approved_labels = governance_approved_labels(db)
+        usable: list[tuple[float, str]] = []
+        if approved_labels:
+            by_case = {item["case_id"]: item["decision"] for item in approved_labels}
+            placeholders = ", ".join("?" for _ in by_case)
+            rows = db.execute(f"""
+                SELECT case_id, risk_score
+                FROM ad_risk_scores
+                WHERE source = 'Meta' AND decision_scope = 'ad_triage'
+                  AND case_id IN ({placeholders})
+            """, list(by_case)).fetchall()
+            usable = [(float(score), by_case[str(case_id)]) for case_id, score in rows]
+        eligible_feedback_count = len(usable)
     scored, review_cases, auto_cases, evidence_cases = map(int, counts)
     if not scored:
         return {"status": "unavailable", "reason": "No cases scored"}
@@ -51,7 +48,9 @@ def evaluation_metrics() -> dict[str, object]:
         "precision": None,
         "recall": None,
         "f1": None,
-        "label_note": "Precision/recall/F1 appear only after eligible authorized-ad reviewer labels exist; complaint-prior feedback is excluded.",
+        "evaluation_status": "withheld",
+        "label_note": "Performance metrics withheld — insufficient governance-approved ground truth.",
+        "governance_requirement": "Two distinct attributed reviewers must agree, or a distinct authorized adjudicator must resolve disagreement, on an authorized ad-triage case.",
     }
     if usable:
         predicted = [float(score) >= 0.65 for score, _ in usable]
@@ -62,7 +61,13 @@ def evaluation_metrics() -> dict[str, object]:
         precision = tp / (tp + fp) if tp + fp else 0.0
         recall = tp / (tp + fn) if tp + fn else 0.0
         f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-        result.update({"precision": round(precision, 3), "recall": round(recall, 3), "f1": round(f1, 3), "label_note": "Metrics use the latest eligible authorized-ad reviewer decision per case; complaint priors are excluded."})
+        result.update({
+            "precision": round(precision, 3),
+            "recall": round(recall, 3),
+            "f1": round(f1, 3),
+            "evaluation_status": "available",
+            "label_note": "Metrics use governance-approved consensus or adjudicated labels on authorized ad-triage cases; complaint priors and single reviews are excluded.",
+        })
     return result
 
 
@@ -94,10 +99,13 @@ def _comparison_section() -> str:
                 f"{llm.get('risk_category', 'n/a')} → {llm.get('recommended_action', 'n/a')} | {match} |"
             )
     elif comparison.get("llm_available"):
-        lines.append("An API key is configured, but the report does not trigger paid calls. Run the comparison explicitly in the dashboard when needed.")
+        lines.append(
+            "Model assistance is server-enabled locally, but the report does not trigger paid calls. "
+            "Run the bounded comparison through the explicit local operator action when needed."
+        )
     else:
         lines.append("Sampled deterministic decisions (the authoritative default). The LLM column is intentionally")
-        lines.append("empty because no `OPENAI_API_KEY` is configured — nothing is fabricated.")
+        lines.append("empty because model assistance is server-disabled or no key is configured — nothing is fabricated.")
         lines.append("")
         lines.append("| Case | Source | Rule category | Severity | Rule action | LLM (optional) |")
         lines.append("|---|---|---|---|---|---|")
@@ -105,7 +113,7 @@ def _comparison_section() -> str:
             det = case["deterministic"]
             lines.append(
                 f"| {case['case_id']} | {case['source']} | {det['risk_category']} | {det['severity']} | "
-                f"{det['recommended_action']} | not run (no key) |"
+                f"{det['recommended_action']} | not run |"
             )
     return "\n".join(lines) + "\n"
 
@@ -117,7 +125,7 @@ def write_report() -> None:
 
 Generated: {datetime.now(UTC).isoformat()}
 
-This report is calculated from the current local DuckDB mart. It never substitutes fabricated labels. Precision, recall, and F1 remain unavailable until human review feedback exists.
+This report is calculated from the current local DuckDB mart. It never substitutes fabricated labels. Precision, recall, and F1 remain unavailable until governance-approved consensus or adjudicated authorized-ad labels exist; one ordinary review is insufficient.
 
 ## Current deterministic workflow
 
@@ -125,7 +133,7 @@ This report is calculated from the current local DuckDB mart. It never substitut
 
 ## Rule vs. LLM comparison
 
-The deterministic rules engine (`deterministic_rules_v1`) is the default and is evaluated for every case. If `OPENAI_API_KEY` is configured, `src/risk/comparison.py` produces a second structured assessment for a 5-case sample through the optional `src/risk/llm_evaluator.py`; no paid call is made by default. The same data also powers the dashboard's `/api/llm-comparison` panel.
+The deterministic rules engine (`deterministic_rules_v1`) is the authoritative default and is evaluated for every case. An optional comparison through `src/risk/llm_evaluator.py` requires `ADSHIELD_LLM_ASSISTANCE_ENABLED=true`, a configured `OPENAI_API_KEY`, and an explicit operator-triggered local request. Public-demo mode denies model calls, the batch is bounded to five cases, and no paid call is made by default. The local prototype does not authenticate that POST action; deployment-owned authorization remains required before any hosted enablement. The same contract powers the dashboard's `/api/llm-comparison` panel.
 
 {_comparison_section()}
 ## Interpretation limits

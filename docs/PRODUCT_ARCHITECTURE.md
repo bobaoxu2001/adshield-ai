@@ -17,7 +17,7 @@ AdShield AI separates evidence, governance, decisions, evaluation, and presentat
 - FastAPI exposes read APIs and local-only feedback writes.
 - React provides the strategy workspace and accessible Investigation Desk.
 - DuckDB stores the analytical mart and lifecycle catalogs.
-- Vercel serves a deliberately read-only snapshot; local mode can be writable.
+- The Vercel configuration is designed to serve a deliberately read-only snapshot; current public reachability is reported separately, while local mode can be writable.
 
 ## Guardrails
 

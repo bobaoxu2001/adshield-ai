@@ -2,7 +2,7 @@
 
 Generated: 2026-07-24T12:27:08.324387+00:00
 
-This report is calculated from the current local DuckDB mart. It never substitutes fabricated labels. Precision, recall, and F1 remain unavailable until human review feedback exists.
+This dated report was generated from the local DuckDB mart at the timestamp above; it is not live production telemetry. It never substitutes fabricated labels. Precision, recall, and F1 remain unavailable until governance-approved consensus or adjudicated authorized-ad labels exist.
 
 ## Current deterministic workflow
 
@@ -21,20 +21,20 @@ This report is calculated from the current local DuckDB mart. It never substitut
 
 ## Rule vs. LLM comparison
 
-The deterministic rules engine (`deterministic_rules_v1`) is the default and is evaluated for every case. If `OPENAI_API_KEY` is configured, `src/risk/comparison.py` produces a second structured assessment for a 5-case sample through the optional `src/risk/llm_evaluator.py`; no paid call is made by default. The same data also powers the dashboard's `/api/llm-comparison` panel.
+The deterministic rules engine (`deterministic_rules_v1`) is the default and is evaluated for every case. An optional 5-case comparison through `src/risk/llm_evaluator.py` requires both a configured `OPENAI_API_KEY` and `ADSHIELD_LLM_ASSISTANCE_ENABLED=true`, plus an operator-triggered local POST action. Public-demo mode denies model calls. The local prototype does not authenticate that POST action; deployment-owned authorization remains required before any hosted enablement. The same contract powers the dashboard's `/api/llm-comparison` panel.
 
-No OPENAI_API_KEY is configured, so no LLM call is made. Deterministic rule-based scoring remains the default for every case; LLM comparison is an optional, opt-in layer.
+No operator-triggered model comparison was run for this report. Deterministic rule-based scoring remains the default for every case; LLM comparison is an optional, non-authoritative layer.
 
-Sampled deterministic decisions (the authoritative default). The LLM column is intentionally
-empty because no `OPENAI_API_KEY` is configured — nothing is fabricated.
+Sampled deterministic decisions (the authoritative default). The LLM column is intentionally empty
+because no operator-triggered model comparison was run for this report — nothing is fabricated.
 
 | Case | Source | Rule category | Severity | Rule action | LLM (optional) |
 |---|---|---|---|---|---|
-| cfpb-16303317 | CFPB | Financial Scam / High-Risk Financial Services | high | prioritize for analyst review | not run (no key) |
-| cfpb-2866962 | CFPB | Financial Scam / High-Risk Financial Services | high | prioritize for analyst review | not run (no key) |
-| cfpb-3954356 | CFPB | Financial Scam / High-Risk Financial Services | high | prioritize for analyst review | not run (no key) |
-| cfpb-10134115 | CFPB | Financial Scam / High-Risk Financial Services | medium | use as risk prior | not run (no key) |
-| cfpb-1251200 | CFPB | Financial Scam / High-Risk Financial Services | medium | use as risk prior | not run (no key) |
+| cfpb-16303317 | CFPB | Financial Scam / High-Risk Financial Services | high | prioritize for analyst review | not run |
+| cfpb-2866962 | CFPB | Financial Scam / High-Risk Financial Services | high | prioritize for analyst review | not run |
+| cfpb-3954356 | CFPB | Financial Scam / High-Risk Financial Services | high | prioritize for analyst review | not run |
+| cfpb-10134115 | CFPB | Financial Scam / High-Risk Financial Services | medium | use as risk prior | not run |
+| cfpb-1251200 | CFPB | Financial Scam / High-Risk Financial Services | medium | use as risk prior | not run |
 
 ## Interpretation limits
 

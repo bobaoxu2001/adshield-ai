@@ -6,6 +6,7 @@ from src.risk.lifecycle import (
     CANDIDATE_STRATEGY,
     CURATED_BENCHMARK_CASES,
     CURRENT_STRATEGY,
+    HOLDOUT_BENCHMARK_CASES,
     create_candidate_version,
     curated_advertiser_profiles,
     decision_trace,
@@ -70,7 +71,7 @@ def test_decision_trace_is_complete_and_disclaims_probability() -> None:
     components = {step["component"] for step in trace["steps"]}
     assert trace["complete"] is True
     assert "not a calibrated probability" in trace["score_disclaimer"]
-    assert {"Source record", "Negative signals", "Positive exceptions", "Landing-page signals", "Advertiser-level signals", "Confidence components", "Strategy", "Optional LLM", "Reviewer decision"}.issubset(components)
+    assert {"Source record", "Negative signals", "Positive exceptions", "Landing-page signals", "Advertiser-level signals", "Confidence components", "Strategy", "Optional LLM", "Reviewer governance"}.issubset(components)
     by_component = {step["component"]: step for step in trace["steps"]}
     assert "unavailable" in by_component["Landing-page signals"]["value"]
     assert "unavailable" in by_component["Advertiser-level signals"]["value"]
@@ -94,6 +95,9 @@ def test_benchmark_metrics_are_bounded_and_use_only_curated_labels() -> None:
     assert result["promotion_gate"]["threshold"] == 0.9
     assert {row["key"] for row in result["failure_buckets"]} == {"taxonomy", "routing", "evidence", "exceptions"}
     assert all({"count", "owner", "next_step"}.issubset(row) for row in result["failure_buckets"])
+    caveat = result["promotion_gate"]["scope_caveat"]
+    assert f"{len(HOLDOUT_BENCHMARK_CASES)}-scenario same-author held-out" in caveat
+    assert "No held-out set exists" not in caveat
 
 
 def test_threshold_sensitivity_and_reviewer_capacity_are_calculated() -> None:
@@ -139,22 +143,22 @@ def test_holdout_set_is_disjoint_from_curated_and_bounded() -> None:
     from src.risk.lifecycle import CANDIDATE_STRATEGY, HOLDOUT_BENCHMARK_CASES, run_benchmark
     held_ids = {row["scenario_id"] for row in HOLDOUT_BENCHMARK_CASES}
     curated_ids = {row["scenario_id"] for row in CURATED_BENCHMARK_CASES}
-    assert len(HOLDOUT_BENCHMARK_CASES) == 18
+    assert HOLDOUT_BENCHMARK_CASES
     assert held_ids.isdisjoint(curated_ids)
     assert all(row["data_scope"] == "curated_benchmark" for row in HOLDOUT_BENCHMARK_CASES)
     result = run_benchmark(CANDIDATE_STRATEGY, cases=HOLDOUT_BENCHMARK_CASES)
+    assert result["scenario_count"] == len(HOLDOUT_BENCHMARK_CASES)
     assert 0 <= result["category_agreement"] <= 1
     assert 0 <= result["routing_agreement"] <= 1
 
 
-def test_holdout_shows_a_generalization_gap() -> None:
-    """The held-out set must estimate generalization: v2.1 should trail its dev-set score
-    yet still not underperform v1 on unseen scenarios."""
+def test_same_author_holdout_shows_a_development_to_holdout_gap() -> None:
+    """The held-out check should trail development without claiming external generalization."""
     from src.app.repository import holdout_benchmark
     report = holdout_benchmark()
     dev = report["development_set"]["candidate_v2_1"]["category_agreement"]
     held = report["holdout_set"]["candidate_v2_1"]["category_agreement"]
     v1_held = report["holdout_set"]["v1"]["category_agreement"]
     assert held < dev, "held-out agreement should be below the tuned development-set score"
-    assert held >= v1_held, "candidate should not generalize worse than the frozen baseline"
+    assert held >= v1_held, "candidate should not transfer worse than the frozen baseline"
     assert report["generalization_gap"]["category_agreement"] > 0

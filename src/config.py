@@ -24,6 +24,13 @@ def _csv_env(name: str, default: str) -> tuple[str, ...]:
     return tuple(part.strip().upper() for part in os.getenv(name, default).split(",") if part.strip())
 
 
+def _bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path = ROOT
@@ -41,6 +48,12 @@ class Settings:
     tiktok_research_access_token: str | None = os.getenv("TIKTOK_RESEARCH_ACCESS_TOKEN") or None
     openai_api_key: str | None = os.getenv("OPENAI_API_KEY") or None
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-5.4-mini")
+    # Key presence never enables paid calls. Public deployments are always disabled even if a
+    # secret is configured accidentally; local operators must opt in explicitly.
+    llm_assistance_enabled: bool = _bool_env("ADSHIELD_LLM_ASSISTANCE_ENABLED", False) and not bool(os.getenv("VERCEL"))
+    llm_max_batch_size: int = min(5, max(1, int(os.getenv("ADSHIELD_LLM_MAX_BATCH_SIZE", "5"))))
+    llm_case_budget_per_minute: int = min(20, max(1, int(os.getenv("ADSHIELD_LLM_CASE_BUDGET_PER_MINUTE", "5"))))
+    llm_batch_timeout_seconds: float = min(60.0, max(5.0, float(os.getenv("ADSHIELD_LLM_BATCH_TIMEOUT_SECONDS", "45"))))
     cfpb_max_records: int = int(os.getenv("CFPB_MAX_RECORDS", "1000"))
 
 

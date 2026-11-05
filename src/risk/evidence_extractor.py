@@ -157,11 +157,11 @@ def extract_multimodal_text_evidence(
     ocr_text: str | None = None,
     asr_text: str | None = None,
 ) -> dict[str, object]:
-    """Extract evidence from authorized upstream text channels with provenance.
+    """Extract evidence from caller-supplied OCR/ASR text channels with provenance.
 
     This function does not inspect pixels, audio, or video. It accepts OCR/ASR text
-    only when another authorized system supplied it and keeps each modality visible
-    in the trace so text-derived evidence is never presented as native vision/audio.
+    without authenticating the caller's upstream service and keeps each declared modality
+    visible in the trace so text-derived evidence is never presented as native vision/audio.
     """
     channels = {"creative_text": creative_text, "ocr_text": ocr_text, "asr_text": asr_text}
     available = {name: bool(value and value.strip()) for name, value in channels.items()}
@@ -174,7 +174,7 @@ def extract_multimodal_text_evidence(
     return {
         "evidence": evidence,
         "modality_availability": available,
-        "provenance_note": "OCR and ASR text must come from an authorized upstream service; raw-media understanding is not claimed.",
+        "provenance_note": "Caller-supplied OCR and ASR text retains its declared modality, but the adapter does not authenticate an upstream service; raw-media understanding is not claimed.",
     }
 
 
