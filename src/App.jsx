@@ -27,7 +27,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
   Legend,
   Pie,
   PieChart,
@@ -1065,6 +1064,14 @@ function CaseDrawer({ caseId, onClose, feedbackWritable, onFeedback }) {
 }
 
 function Overview({ overview, metrics, cases, metricsState, casesState, onSelect, navigate }) {
+  const categories = useMemo(
+    () =>
+      (metrics?.category_distribution || []).map((category, index) => ({
+        ...category,
+        fill: COLORS[index % COLORS.length],
+      })),
+    [metrics?.category_distribution],
+  );
   const cfpbCounts = resolveCfpbCounts(overview);
   const authorizedAdRecords = overview.sources?.find((item) => item.key === "meta")?.records;
   const authorizedScope =
@@ -1108,19 +1115,16 @@ function Overview({ overview, metrics, cases, metricsState, casesState, onSelect
             <ResponsiveContainer width="100%" height={245}>
               <PieChart>
                 <Pie
-                  data={metrics.category_distribution || []}
+                  data={categories}
                   dataKey="cases"
                   nameKey="risk_category"
                   innerRadius={52}
                   outerRadius={78}
                   cx="31%"
-                >
-                  {(metrics.category_distribution || []).map((_, index) => (
-                    <Cell key={index} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
+                />
                 <Tooltip />
                 <Legend
+                  itemSorter={null}
                   layout="vertical"
                   align="right"
                   verticalAlign="middle"
@@ -1983,7 +1987,7 @@ function StrategyEvaluationPage() {
               <XAxis dataKey="threshold" />
               <YAxis />
               <Tooltip />
-              <Legend />
+              <Legend itemSorter={null} />
               <Bar name="Review volume" dataKey="review_volume" fill="#3476bc" />
               <Bar name="Missed-risk scenarios" dataKey="missed_risk_scenarios" fill="#c9454e" />
             </BarChart>

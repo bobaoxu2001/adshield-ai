@@ -7,7 +7,8 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
-          if (id.includes("recharts") || id.includes("d3-") || id.includes("victory-vendor")) return "charts";
+          if (id.includes("/d3-") || id.includes("/victory-vendor/")) return "chart-scales";
+          if (id.includes("/recharts/")) return "charts";
           if (id.includes("@phosphor-icons")) return "icons";
           return undefined;
         },
