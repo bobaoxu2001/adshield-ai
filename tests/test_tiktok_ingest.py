@@ -61,3 +61,13 @@ def test_tiktok_api_errors_are_not_silently_converted_to_records(monkeypatch) ->
 
     with pytest.raises(RuntimeError, match="approval required"):
         connector._request("token", {"filters": {}})
+
+
+def test_interrupted_query_and_page_limit_are_distinct(tmp_path, monkeypatch):
+    monkeypatch.setattr(connector, "settings", SimpleNamespace(raw_dir=tmp_path, tiktok_research_access_token="test"))
+    payload = {"data": {"ads": [{"id": "1"}], "has_more": True, "search_id": "repeat"}}
+    monkeypatch.setattr(connector, "_request", lambda *_: payload)
+    with pytest.raises(RuntimeError, match="repeated"):
+        connector.fetch_tiktok_commercial_ads()
+    assert not list((tmp_path / "tiktok_commercial_ads").iterdir())
+    assert connector.fetch_tiktok_commercial_ads(max_pages=1)["status"] == "partial"

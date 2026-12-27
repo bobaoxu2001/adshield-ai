@@ -52,6 +52,8 @@ def normalize_ads(raw_dir: Path | None = None, processed_dir: Path | None = None
     manifest: dict[str, Any] = {}
     if selected_run and (selected_run / "manifest.json").exists():
         manifest = json.loads((selected_run / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("status") == "failed":
+        raise RuntimeError("Latest Meta ingestion failed. Keeping existing normalized ads.")
     paths = sorted(selected_run.glob("*.json")) if selected_run else []
     for path in paths:
         if path.name == "manifest.json":

@@ -4,12 +4,13 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import requests
 
 from src.config import settings
-from src.ingest.common import timestamp, write_manifest
+from src.ingest.common import staged_run, write_manifest
 
 KEYWORDS = [
     "financial scam", "loan", "investment", "crypto", "weight loss", "supplement",
@@ -79,7 +80,12 @@ def _request(url: str, params: dict[str, Any] | None) -> dict[str, Any]:
     except requests.RequestException as exc:
         raise MetaQueryError(f"network error: {type(exc).__name__}") from None
     try:
-        return response.json()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise MetaQueryError("Invalid Meta response envelope")
+        if not response.ok and "error" not in payload:
+            raise MetaQueryError(f"HTTP {response.status_code}")
+        return payload
     except ValueError:
         raise MetaQueryError(f"non-JSON response (HTTP {response.status_code})") from None
 
@@ -103,8 +109,8 @@ def _save_page(out: Path, country: str, ad_type: str, keyword: str, page: int, d
     (out / fname).write_text(json.dumps(wrapper, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _fetch_query(out: Path, endpoint: str, country: str, ad_type: str, keyword: str) -> tuple[int, int, int]:
-    """Fetch one query, following pagination up to META_MAX_PAGES_PER_QUERY. Returns (records, nonempty, pages)."""
+def _fetch_query(out: Path, endpoint: str, country: str, ad_type: str, keyword: str) -> tuple[int, int, int, bool]:
+    """Fetch one query, following pagination up to META_MAX_PAGES_PER_QUERY. Returns counts and whether more pages remain."""
     base_params = {
         "access_token": settings.meta_access_token,
         "ad_reached_countries": json.dumps([country]),
@@ -115,6 +121,7 @@ def _fetch_query(out: Path, endpoint: str, country: str, ad_type: str, keyword: 
     fields_param = ",".join(CORE_FIELDS + EXTRA_FIELDS)
     records = nonempty = pages = 0
     next_url: str | None = None
+    seen_urls: set[str] = set()
     for page in range(1, max(1, settings.meta_max_pages_per_query) + 1):
         if next_url:
             payload = _request(next_url, None)
@@ -125,20 +132,31 @@ def _fetch_query(out: Path, endpoint: str, country: str, ad_type: str, keyword: 
                 payload = _request(endpoint, {**base_params, "fields": fields_param})
         if "error" in payload:
             raise MetaQueryError(_scrub(_error_message(payload)))
-        data = payload.get("data", [])
+        data = payload.get("data")
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise MetaQueryError("Invalid records in Meta response")
         records += len(data)
         nonempty += sum(1 for ad in data if _nonempty_creative(ad))
         pages = page
-        _save_page(out, country, ad_type, keyword, page, data, payload.get("paging", {}))
-        next_url = payload.get("paging", {}).get("next")
+        paging = payload.get("paging") or {}
+        if not isinstance(paging, dict):
+            raise MetaQueryError("Invalid pagination in Meta response")
+        _save_page(out, country, ad_type, keyword, page, data, paging)
+        next_url = paging.get("next")
         if not data or not next_url:
             break
-    return records, nonempty, pages
+        if not isinstance(next_url, str) or next_url in seen_urls:
+            raise MetaQueryError("Invalid or repeated Meta pagination cursor")
+        seen_urls.add(next_url)
+    return records, nonempty, pages, bool(next_url)
 
 
 def fetch_meta_ads() -> dict[str, Any]:
-    out = settings.raw_dir / "meta_ads" / timestamp()
-    out.mkdir(parents=True, exist_ok=True)
+    with staged_run(settings.raw_dir / "meta_ads") as out:
+        return _collect_meta_ads(out)
+
+
+def _collect_meta_ads(out: Path) -> dict[str, Any]:
     countries = list(settings.meta_ad_countries)
     ad_types = list(settings.meta_ad_types)
     endpoint = f"https://graph.facebook.com/{settings.meta_graph_api_version}/ads_archive"
@@ -169,12 +187,17 @@ def fetch_meta_ads() -> dict[str, Any]:
         for ad_type in ad_types:
             for keyword in KEYWORDS:
                 try:
-                    records, nonempty, pages = _fetch_query(out, endpoint, country, ad_type, keyword)
+                    # Failed pagination must not leave partial records for normalization.
+                    with TemporaryDirectory(dir=out) as staging:
+                        query = Path(staging)
+                        records, nonempty, pages, has_more = _fetch_query(query, endpoint, country, ad_type, keyword)
+                        for item in query.glob("*.json"):
+                            item.rename(out / item.name)
                     total_records += records
                     total_nonempty += nonempty
                     per_query_counts.append({
                         "country": country, "ad_type": ad_type, "keyword": keyword,
-                        "pages": pages, "records": records, "nonempty_creatives": nonempty,
+                        "pages": pages, "records": records, "nonempty_creatives": nonempty, "has_more": has_more,
                     })
                 except MetaQueryError as exc:
                     message = _scrub(str(exc))
@@ -184,6 +207,8 @@ def fetch_meta_ads() -> dict[str, Any]:
                     })
 
     status = "complete" if total_records else "complete_no_records"
+    if failed_queries or any(item["has_more"] for item in per_query_counts):
+        status = "partial" if per_query_counts else "failed"
     manifest: dict[str, Any] = {
         "source": "Official Meta Ad Library API",
         "endpoint": endpoint,
@@ -205,7 +230,7 @@ def fetch_meta_ads() -> dict[str, Any]:
         )
         print(f"Meta: WARNING — 0 records returned across {len(per_query_counts) + len(failed_queries)} queries ({len(failed_queries)} failed). See manifest.")
     else:
-        print(f"Meta: saved {total_records} real ads ({total_nonempty} with creative text) across {len(countries)} countries to {out}")
+        print(f"Meta: saved {total_records} real ads ({total_nonempty} with creative text) across {len(countries)} countries")
     write_manifest(out, manifest)
     return manifest
 
