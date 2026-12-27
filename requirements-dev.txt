@@ -1,5 +1,6 @@
 -r requirements.txt
 httpx==0.28.1
+httpx2==2.18.2  # Starlette TestClient transport, independent of the OpenAI SDK
 pandas==3.0.3
 pyarrow==21.0.0
 pytest==8.4.1
